@@ -190,7 +190,9 @@ pub(crate) fn build_router(
         pool_reload_tx,
     };
 
-    let dashboard_router = super::dashboard::routes().with_state(state.clone());
+    let dashboard_router = super::dashboard::routes()
+        .merge(crate::hcukos::web::routes())
+        .with_state(state.clone());
 
     let (router, api) = OpenApiRouter::new()
         .nest("/api/v0", v0::routes())
@@ -198,7 +200,7 @@ pub(crate) fn build_router(
         .split_for_parts();
 
     router
-        .route("/", routing::get(super::dashboard::serve_page))
+        .route("/", routing::get(crate::hcukos::web::index))
         .route("/api", routing::get(Redirect::permanent("/swagger-ui")))
         .merge(dashboard_router)
         .merge(SwaggerUi::new("/swagger-ui").url("/api/v0/openapi.json", api))

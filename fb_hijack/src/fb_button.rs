@@ -1,6 +1,21 @@
-//! Button controller for Avalon Nano3s.
+//! hcukOS Avalon Nano 3S front-button controller.
+//!
 //! event2 is exclusively grabbed for display/mode control; event1 supplies
-//! audible confirmation through the PWM beeper. event0 (system reset) is not touched.
+//! audible confirmation through the PWM beeper. event0 (system reset) is
+//! not touched.
+//!
+//! hcukOS button behaviour (Albireo DESIGN-SPEC-NANO3S.md):
+//!   * short press  (< long_press_ms, default 800 ms) -> next LCD page,
+//!     decided on RELEASE so a long press never advances the page first;
+//!     also dismisses a best-share / block / fault alert.
+//!   * long press   (>= long_press_ms, fires when the threshold is reached
+//!     while still held) -> cycle the hardware level L -> M -> H -> L live via
+//!     /tmp/mujina_control (hc_level:low|medium|high), jump the LCD to the
+//!     Mode screen and double-beep (sound ON by default, mutable in the
+//!     Web UI through /data/userconfig/hcukos-button.json).
+//!
+//! Designed, directed, and hardware-tested by @HashChaserUK - Built with Grok Bot
+//! SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -12,11 +27,17 @@ use std::time::{Duration, Instant};
 const BUTTON_DEV: &str = "/dev/input/event2";
 const BEEPER_DEV: &str = "/dev/input/event1";
 const PAGE_FILE: &str = "/tmp/fb_page";
+const CONTROL_FILE: &str = "/tmp/mujina_control";
+const LIVE_FILE: &str = "/tmp/nano3s_live.txt";
+const BUTTON_CONF: &str = "/data/userconfig/hcukos-button.json";
+const LEVEL_FILE: &str = "/tmp/hcukos_level";
 const EV_KEY: u16 = 0x01;
 const EV_SND: u16 = 0x12;
 const EV_SYN: u16 = 0x00;
 const SND_TONE: u16 = 0x02;
 const EVIOCGRAB: c_ulong = 0x4004_4590;
+const DEFAULT_LONG_MS: u64 = 800;
+const DEBOUNCE_MS: u64 = 40;
 
 #[repr(C)]
 struct PollFd { fd: c_int, events: i16, revents: i16 }
@@ -35,7 +56,9 @@ fn write_event(file: &mut File, typ: u16, code: u16, value: i32) -> std::io::Res
     file.write_all(&event)
 }
 
-fn beep(beeper: &mut File, millis: u64) {
+fn beep(beeper: &mut File, millis: u64) { tone(beeper, millis); }
+
+fn tone(beeper: &mut File, millis: u64) {
     let _ = write_event(beeper, EV_SND, SND_TONE, 2200);
     let _ = write_event(beeper, EV_SYN, 0, 0);
     thread::sleep(Duration::from_millis(millis));
@@ -43,56 +66,109 @@ fn beep(beeper: &mut File, millis: u64) {
     let _ = write_event(beeper, EV_SYN, 0, 0);
 }
 
-// REMOVED (2026-08-06): cgminer()/CGMINER_API/next_mode()/
-// DOUBLE_CLICK_WINDOW -- the double-click "cycle workmode via cgminer
-// API" feature. Confirmed dead on the real device (nothing listens on
-// port 4028, no cgminer/mm_miner process at all -- this project's own
-// rtos_core.elf/mujina-minerd stack replaced it months ago), and every
-// single click was paying its ~450ms disambiguation tax regardless.
-// See main()'s own comment for the full story -- this was the real
-// cause of the ">1s delay, sometimes need multiple presses" complaint.
-
-// Page cycle for the custom rtos_core/mujina stack (fb_draw's
-// "live-nano3s" mode) -- replaces the old stock-cgminer "stats" ->
-// "temps" cycle, since "temps" depended on cgminer's PVT_T[] stats
-// reply, which doesn't exist once mm_miner/cgminer are gone. "pizza"
-// and "ip" are stack-independent (static image, ifconfig) and stay.
-const UI_THEME_TMP: &str = "/tmp/ui_theme";
-const UI_THEME_CONF: &str = "/data/userconfig/theme.conf";
-
-fn read_ui_theme() -> String {
-    if let Ok(t) = fs::read_to_string(UI_THEME_TMP) {
-        let t = t.trim().to_owned();
-        if !t.is_empty() { return t; }
-    }
-    if let Ok(raw) = fs::read_to_string(UI_THEME_CONF) {
-        for line in raw.lines() {
-            if let Some((_, v)) = line.split_once('=') {
-                let v = v.trim();
-                if !v.is_empty() { return v.to_owned(); }
-            }
-        }
-    }
-    "cyberpunk".to_owned()
+/// Tiny JSON field reader (no serde in this crate): raw value text after "key":
+fn json_field<'a>(s: &'a str, key: &str) -> Option<&'a str> {
+    let pat = format!("\"{key}\"");
+    let i = s.find(&pat)? + pat.len();
+    let rest = s[i..].trim_start().strip_prefix(':')?.trim_start();
+    let end = rest.find(|c: char| c == ',' || c == '}' || c.is_whitespace()).unwrap_or(rest.len());
+    Some(&rest[..end])
 }
 
-fn toggle_page() {
-    let current = fs::read_to_string(PAGE_FILE).unwrap_or_else(|_| "ixlogo".to_owned());
-    let theme = read_ui_theme();
-    let next = match current.trim() {
-        "ixlogo" => "mujina-logo",
-        "mujina-logo" => "nano3s",
-        "nano3s" => "nano3s-tuner",
-        "nano3s-tuner" => "ip",
-        "ip" => if theme == "parasite" { "parasite-logo" } else { "plasma" },
-        "parasite-logo" => "plasma",
-        "plasma" => "ixlogo",
-        _ => "ixlogo",
-    };
-    if let Err(e) = fs::write(PAGE_FILE, format!("{next}\n")) {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LongAction { LevelMode, Level, Disabled }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ButtonConf { chirp: bool, long_ms: u64, long_action: LongAction }
+
+fn read_conf() -> ButtonConf {
+    let mut c = ButtonConf { chirp: true, long_ms: DEFAULT_LONG_MS, long_action: LongAction::LevelMode };
+    if let Ok(raw) = fs::read_to_string(BUTTON_CONF) {
+        if let Some(v) = json_field(&raw, "chirp") { c.chirp = v != "false" && v != "0"; }
+        if let Some(v) = json_field(&raw, "long_press_ms") {
+            if let Ok(n) = v.parse::<u64>() { c.long_ms = n.clamp(400, 3000); }
+        }
+        if let Some(v) = json_field(&raw, "long_action") {
+            c.long_action = match v.trim_matches('"') {
+                "level" => LongAction::Level,
+                "disabled" => LongAction::Disabled,
+                _ => LongAction::LevelMode,
+            };
+        }
+    }
+    c
+}
+
+fn set_page(p: &str) {
+    if let Err(e) = fs::write(PAGE_FILE, format!("{p}\n")) {
         eprintln!("fb_button: write {PAGE_FILE} failed: {e}");
     }
 }
+
+fn live_val(key: &str) -> String {
+    let raw = fs::read_to_string(LIVE_FILE).unwrap_or_default();
+    for line in raw.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim() == key { return v.trim().to_ascii_lowercase(); }
+        }
+    }
+    String::new()
+}
+
+/// Current hardware level from the AutoTune profile, else from pll0
+/// (manual tuning): LOW <= 280 MHz < MED <= 405 MHz < HIGH.
+fn current_level() -> char {
+    let m = live_val("autotune_mode");
+    if m.contains("quiet") { return 'L'; }
+    if m.contains("efficient") || m.contains("balanced") { return 'M'; }
+    if m.contains("max") { return 'H'; }
+    if let Ok(f) = live_val("pll0").parse::<u32>() {
+        if f > 0 { return if f <= 280 { 'L' } else if f <= 405 { 'M' } else { 'H' }; }
+    }
+    if let Ok(l) = fs::read_to_string(LEVEL_FILE) {
+        let c = l.trim().chars().next().unwrap_or(' ');
+        if "LMH".contains(c) { return c; }
+    }
+    'L'
+}
+
+/// L -> M -> H -> L on the calibrated hardware levels.
+fn next_level(cur: char) -> (&'static str, char) {
+    match cur {
+        'L' => ("medium", 'M'),
+        'M' => ("high", 'H'),
+        _ => ("low", 'L'),
+    }
+}
+
+fn cycle_level(show_mode: bool) -> char {
+    let (name, letter) = next_level(current_level());
+    if let Err(e) = fs::write(CONTROL_FILE, format!("hc_level:{name}\n")) {
+        eprintln!("fb_button: write {CONTROL_FILE} failed: {e}");
+    }
+    let _ = fs::write(LEVEL_FILE, format!("{letter}\n"));
+    if show_mode { set_page("hc-mode"); }
+    letter
+}
+
+/// Long press: cycle hardware level L -> M -> H -> L, jump to the Mode
+/// screen (unless "level only"), double beep when sound is enabled.
+fn do_long(beeper: &mut File, conf: &ButtonConf) {
+    if conf.long_action == LongAction::Disabled {
+        set_page("hc-next");
+        return;
+    }
+    let l = cycle_level(conf.long_action == LongAction::LevelMode);
+    eprintln!("fb_button: long press -> hardware level {l}");
+    if conf.chirp {
+        tone(beeper, 50);
+        thread::sleep(Duration::from_millis(60));
+        tone(beeper, 50);
+    }
+}
+
+#[derive(Default)]
+struct Press { down_at: Option<Instant>, long_fired: bool, last_release: Option<Instant> }
 
 fn main() {
     let mut button = OpenOptions::new().read(true).open(BUTTON_DEV)
@@ -101,27 +177,62 @@ fn main() {
     if grabbed != 0 { panic!("EVIOCGRAB {BUTTON_DEV} failed: {}", std::io::Error::last_os_error()); }
     let mut beeper = OpenOptions::new().write(true).open(BEEPER_DEV)
         .unwrap_or_else(|e| panic!("open {BEEPER_DEV}: {e}"));
-    eprintln!("fb_button: exclusively controlling {BUTTON_DEV}; event0 reset remains unchanged");
+    eprintln!("fb_button: hcukOS button: short press (release) = next page, long press = hardware level L/M/H");
 
-    let mut last_press: Option<Instant> = None;
+    let mut st = Press::default();
     let mut event = [0u8; 24];
     loop {
-        // Immediate response on key-down: toggle_page() fires instantly on
-        // initial button press (with 150ms debounce) alongside the audible
-        // feedback beep, eliminating the artificial release-lag and debounce tax.
+        let conf = read_conf();
+        // While held, poll with a short timeout so the long press can fire
+        // exactly at the threshold without waiting for release.
+        let timeout: c_int = match st.down_at {
+            Some(t) if !st.long_fired => {
+                let held = t.elapsed().as_millis() as u64;
+                conf.long_ms.saturating_sub(held).max(1) as c_int
+            }
+            _ => -1,
+        };
         let mut fds = PollFd { fd: button.as_raw_fd(), events: 1, revents: 0 };
-        let ready = unsafe { poll(&mut fds, 1, -1) };
+        let ready = unsafe { poll(&mut fds, 1, timeout) };
+        if ready == 0 {
+            if let Some(t) = st.down_at {
+                if !st.long_fired && t.elapsed().as_millis() as u64 >= conf.long_ms {
+                    st.long_fired = true;
+                    do_long(&mut beeper, &conf);
+                }
+            }
+            continue;
+        }
         if ready < 0 || button.read_exact(&mut event).is_err() { continue; }
         let typ = u16::from_ne_bytes([event[16], event[17]]);
         let value = i32::from_ne_bytes([event[20], event[21], event[22], event[23]]);
         if typ != EV_KEY { continue; }
-        if value == 1 {
-            let now = Instant::now();
-            if last_press.map(|t| now.duration_since(t) > Duration::from_millis(150)).unwrap_or(true) {
-                last_press = Some(now);
-                toggle_page();
-                beep(&mut beeper, 25);
+        match value {
+            1 => {
+                // key-down: only remember the time (no action yet)
+                if st.last_release.map(|r| r.elapsed() < Duration::from_millis(DEBOUNCE_MS)).unwrap_or(false) {
+                    continue;
+                }
+                st.down_at = Some(Instant::now());
+                st.long_fired = false;
             }
+            0 => {
+                // key-up: short press acts on release
+                if let Some(t) = st.down_at.take() {
+                    let held = t.elapsed().as_millis() as u64;
+                    if !st.long_fired {
+                        if held >= conf.long_ms {
+                            do_long(&mut beeper, &conf);
+                        } else {
+                            set_page("hc-next");
+                            if conf.chirp { tone(&mut beeper, 20); }
+                        }
+                    }
+                    st.long_fired = false;
+                    st.last_release = Some(Instant::now());
+                }
+            }
+            _ => {}
         }
     }
 }

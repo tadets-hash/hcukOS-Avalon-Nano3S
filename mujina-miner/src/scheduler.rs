@@ -715,6 +715,12 @@ impl Scheduler {
             .get(task_entry.source_id)
             .and_then(|s| s.pool_difficulty);
         let share_d = share_difficulty.as_f64();
+        // hcukOS: best-share / block tracking sees every share the chips find.
+        {
+            let url = self.sources.get(task_entry.source_id).map(|s| s.url.clone().unwrap_or_else(|| s.name.clone())).unwrap_or_default();
+            let nd = crate::hcukos::runtime::network_difficulty();
+            crate::hcukos::stats::record_share(share_d, true, &url, "", nd);
+        }
         if let Some(need) = need
             && !share_meets_pool_difficulty(need, share_d)
         {

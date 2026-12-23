@@ -5,7 +5,7 @@
 #include "ui_fonts.h"
 #include "dune_font.h"
 #include "fremen_icon.h"
-#include "ixlogo_anim.h"
+#include "hc_lcd.h"
 #include "tinf.h"
 
 #include <ctype.h>
@@ -99,9 +99,17 @@ typedef enum {
 static lv_color_t draw_buf1[HOR_RES * 10];
 static uint16_t ui_fb[HOR_RES * VER_RES];
 
+int hc_lcd_flush_hook(const lv_area_t *area, lv_color_t *color_p);
+
 static void fb_flush_cb(lv_disp_drv_t *disp_drv, const lv_area_t *area, lv_color_t *color_p) {
     int fd = open(FB_DEV, O_WRONLY);
     if (fd < 0) {
+        lv_disp_flush_ready(disp_drv);
+        return;
+    }
+
+    if (hc_lcd_flush_hook(area, color_p)) {
+        close(fd);
         lv_disp_flush_ready(disp_drv);
         return;
     }
@@ -1600,46 +1608,6 @@ static void refresh_pizza(void) {
     blit_ui_fb((const uint16_t *)pizza_buf);
 }
 
-/* ── IxTech Animated Logo (240x240 Circular, 15 FPS, 10.0s Loop) ──────── */
-static uint8_t *ixlogo_frames = NULL;
-static int ixlogo_inited = 0;
-
-static void init_ixlogo(void) {
-    if (!ixlogo_inited) {
-        tinf_init();
-        ixlogo_frames = (uint8_t *)malloc(IXLOGO_TOTAL_BYTES);
-        if (ixlogo_frames) {
-            unsigned int out_sz = IXLOGO_TOTAL_BYTES;
-            int res = tinf_uncompress(ixlogo_frames, &out_sz, ixlogo_deflate, sizeof(ixlogo_deflate));
-            if (res != TINF_OK || out_sz != IXLOGO_TOTAL_BYTES) {
-                free(ixlogo_frames);
-                ixlogo_frames = NULL;
-            }
-        }
-        ixlogo_inited = 1;
-    }
-}
-
-static void refresh_ixlogo(uint32_t ms) {
-    if (!ixlogo_inited) {
-        init_ixlogo();
-    }
-
-    if (!ixlogo_frames) {
-        memset(ui_fb, 0, sizeof(ui_fb));
-        blit_ui_fb(ui_fb);
-        return;
-    }
-
-    uint32_t frame_idx = (ms / IXLOGO_FRAME_MS) % IXLOGO_NUM_FRAMES;
-    const uint8_t *src = &ixlogo_frames[frame_idx * IXLOGO_FRAME_BYTES];
-
-    for (int i = 0; i < HOR_RES * VER_RES; i++) {
-        ui_fb[i] = ixlogo_palette[src[i]];
-    }
-
-    blit_ui_fb(ui_fb);
-}
 
 /* ── Procedural Plasma Disk Animation with Black Bitcoin B ──────────────── */
 #define PLASMA_NUM_STREAMERS 14
@@ -2009,126 +1977,15 @@ static page_t parse_page(const char *s) {
     return PG_IXLOGO;
 }
 
+/* hcukOS: the IxTech/Mujina page set (ixlogo animation, mujina-logo,
+ * parasite, plasma) is replaced by the hcukOS round-LCD pages in hc_lcd.c.
+ * Only the BLE Wi-Fi setup screen is kept from the original renderer. */
+static void hc_wifi_setup_frame(uint32_t now) {
+    refresh_wifi_setup_themed(read_ui_theme(), now);
+}
+
 static void run_event_loop(void) {
-    char last_page[64] = "";
-    ui_theme_t last_theme = (ui_theme_t)(-1);
-    uint32_t last_refresh = now_ms() - REFRESH_INTERVAL_MS;
-    uint32_t last_tick = now_ms();
-    int was_doom = 0;
-    int was_lvgl = 0;
-
-    for (;;) {
-        uint32_t now = now_ms();
-        lv_tick_inc(now - last_tick);
-        last_tick = now;
-
-        char page[64] = "ixlogo";
-        FILE *pf = fopen(PAGE_FILE, "r");
-        if (pf) {
-            if (fgets(page, sizeof(page), pf)) {
-                page[strcspn(page, "\r\n")] = '\0';
-            }
-            fclose(pf);
-        }
-
-        static uint32_t last_theme_check = 0;
-        static ui_theme_t cached_theme = THEME_CYBERPUNK;
-        if (now - last_theme_check >= 1000 || last_theme == (ui_theme_t)(-1)) {
-            cached_theme = read_ui_theme();
-            last_theme_check = now;
-        }
-        ui_theme_t theme = cached_theme;
-        page_t pg = parse_page(page);
-        if (pg == PG_PARASITE && theme != THEME_PARASITE) {
-            pg = PG_IXLOGO;
-        }
-        int page_changed = strcmp(page, last_page) != 0;
-        int theme_changed = (theme != last_theme);
-
-        if (was_doom && pg != PG_DOOM) {
-            silence_buzzer();
-        }
-        was_doom = (pg == PG_DOOM);
-
-        if (pg == PG_DOOM) {
-            strcpy(last_page, page);
-            last_theme = theme;
-            was_lvgl = 0;
-            usleep(POLL_INTERVAL_MS * 1000);
-            continue;
-        }
-
-        if (pg == PG_IXLOGO) {
-            refresh_ixlogo(now);
-            strcpy(last_page, page);
-            last_theme = theme;
-            was_lvgl = 0;
-            usleep(IXLOGO_FRAME_MS * 1000); /* 15 FPS: 66ms */
-            continue;
-        }
-
-        if (pg == PG_PLASMA) {
-            refresh_plasma(page_changed);
-            strcpy(last_page, page);
-            last_theme = theme;
-            was_lvgl = 0;
-            usleep(50 * 1000); /* 20 FPS Bitcoin Plasma */
-            continue;
-        }
-
-        if (pg == PG_SPLASH) {
-            refresh_splash_themed(theme, now);
-            strcpy(last_page, page);
-            last_theme = theme;
-            was_lvgl = 0;
-            usleep(ANIM_INTERVAL_MS * 1000); /* 25 FPS animated splash rings */
-            continue;
-        }
-
-        if (pg == PG_PARASITE) {
-            refresh_parasite_logo(now);
-            strcpy(last_page, page);
-            last_theme = theme;
-            was_lvgl = 0;
-            usleep(ANIM_INTERVAL_MS * 1000); /* 25 FPS animated Parasite chronograph */
-            continue;
-        }
-
-        if (pg == PG_WIFI_SETUP) {
-            refresh_wifi_setup_themed(theme, now);
-            strcpy(last_page, page);
-            last_theme = theme;
-            was_lvgl = 0;
-            usleep(50 * 1000); /* 20 FPS animated Bluetooth setup */
-            continue;
-        }
-
-        if (page_changed || theme_changed || now - last_refresh >= REFRESH_INTERVAL_MS) {
-            strcpy(last_page, page);
-            last_theme = theme;
-            last_refresh = now;
-
-            if (pg == PG_IP) {
-                refresh_ip_themed(theme);
-                was_lvgl = 0;
-            } else if (pg == PG_PIZZA) {
-                if (page_changed) refresh_pizza();
-                was_lvgl = 0;
-            } else if (read_kv_file(NANO3S_LIVE_FILE)) {
-                if (pg == PG_TUNER) refresh_tuner_themed(theme);
-                else refresh_live_themed(theme);
-                was_lvgl = 0;
-            } else {
-                refresh_splash_themed(theme, now);
-                was_lvgl = 0;
-            }
-        }
-
-        if (was_lvgl) {
-            lv_timer_handler();
-        }
-        usleep(POLL_INTERVAL_MS * 1000);
-    }
+    hc_lcd_run(hc_wifi_setup_frame);
 }
 
 static void clear_framebuffer(void) {
@@ -2148,7 +2005,6 @@ static void clear_framebuffer(void) {
 int nano3s_ui_run(void) {
     clear_framebuffer();
     init_ring_lut();
-    init_ixlogo();
     lv_init();
 
     static lv_disp_draw_buf_t draw_buf;
@@ -2163,7 +2019,6 @@ int nano3s_ui_run(void) {
     lv_disp_drv_register(&disp_drv);
 
     build_screens();
-    refresh_ixlogo(now_ms());
 
     run_event_loop();
     return 0;

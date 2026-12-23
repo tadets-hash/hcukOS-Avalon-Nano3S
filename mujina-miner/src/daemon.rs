@@ -135,6 +135,15 @@ impl Daemon {
             scheduler_cmd_rx,
         ));
 
+        // hcukOS: pool failover engine, four schedulers, LCD status export
+        crate::hcukos::runtime::spawn(
+            self.shutdown.clone(),
+            pool_reload_tx.clone(),
+            miner_telemetry_rx.clone(),
+        );
+        // hcukOS: read-only CGMiner-compatible API on :4028 (HashWatcher)
+        self.tracker.spawn(crate::hcukos::cgminer::serve(self.shutdown.clone()));
+
         // Start the API server
         self.tracker.spawn({
             let shutdown = self.shutdown.clone();

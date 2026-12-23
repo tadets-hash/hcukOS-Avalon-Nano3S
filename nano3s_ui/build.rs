@@ -8,6 +8,9 @@ fn main() {
     let c_driver = manifest_dir.join("c_driver");
 
     println!("cargo:rerun-if-changed={}", c_driver.join("driver.c").display());
+    println!("cargo:rerun-if-changed={}", c_driver.join("hc_lcd.c").display());
+    println!("cargo:rerun-if-changed={}", c_driver.join("hc_logo_default.c").display());
+    println!("cargo:rerun-if-changed={}", c_driver.join("hcfonts").display());
     println!("cargo:rerun-if-changed={}", c_driver.join("driver.h").display());
     println!("cargo:rerun-if-changed={}", c_driver.join("btc_mask.h").display());
     println!("cargo:rerun-if-changed={}", c_driver.join("ui_assets.h").display());
@@ -22,12 +25,16 @@ fn main() {
     add_c_files(&mut build, &lvgl_src);
     build
         .file(c_driver.join("driver.c"))
+        .file(c_driver.join("hc_lcd.c"))
+        .file(c_driver.join("hc_logo_default.c"))
+        .files(std::fs::read_dir(c_driver.join("hcfonts")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().map(|x| x == "c").unwrap_or(false)))
         .file(c_driver.join("tinflate.c"))
         .define("LV_CONF_INCLUDE_SIMPLE", Some("1"))
         .include(&lvgl_src)
         .include(&lvgl_root)
         .include(&lv_config_dir)
         .include(&c_driver)
+        .include(c_driver.join("hcfonts"))
         .warnings(false)
         .compile("nano3s_ui_driver");
 }

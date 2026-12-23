@@ -1,0 +1,433 @@
+//! hcukOS Nano 3S web API (/api/v0/hcukos/...) and the hcukOS web UI (/).
+//!
+//! Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot
+
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{Path, Query},
+    http::{StatusCode, header},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post, put},
+};
+use serde_json::{Value, json};
+
+use super::{cgminer, pools::PoolSet, runtime, sched, stats, store};
+
+pub const VERSION: &str = "0.1.0-beta.1";
+const INDEX_HTML: &str = include_str!("../../assets/hcukos.html");
+
+type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+fn bad(msg: impl ToString) -> (StatusCode, Json<Value>) {
+    (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": msg.to_string()})))
+}
+fn oops(msg: impl ToString) -> (StatusCode, Json<Value>) {
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": msg.to_string()})))
+}
+
+pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
+    Router::new()
+        .route("/api/v0/hcukos/status", get(status))
+        .route("/api/v0/hcukos/pools", get(get_pools).put(put_pools))
+        .route("/api/v0/hcukos/schedules/{kind}", get(get_sched).put(put_sched))
+        .route("/api/v0/hcukos/lcd", get(get_lcd).put(put_lcd))
+        .route("/api/v0/hcukos/lcd/page", post(post_page))
+        .route("/api/v0/hcukos/lcd/logo", get(get_logo).put(put_logo).delete(delete_logo))
+        .route("/api/v0/hcukos/button", get(get_button).put(put_button))
+        .route("/api/v0/hcukos/cgminer", get(get_cgminer).put(put_cgminer))
+        .route("/api/v0/hcukos/best", get(get_best))
+        .route("/api/v0/hcukos/best/reset", post(reset_best))
+        .route("/api/v0/hcukos/blocks", get(get_blocks).post(add_block))
+        .route("/api/v0/hcukos/blocks/{id}", put(put_block).delete(delete_block))
+        .route("/api/v0/hcukos/blocks/{id}/check", post(check_block))
+        .route("/api/v0/hcukos/backup", get(export_backup).put(import_backup))
+        .route("/api/v0/hcukos/control", post(control))
+        .route("/hcukos", get(index))
+        .route("/mujina", get(mujina_page))
+}
+
+pub async fn index() -> impl IntoResponse {
+    ([(header::CACHE_CONTROL, "no-store")], Html(INDEX_HTML))
+}
+
+/// The original Mujina dashboard stays reachable for advanced settings.
+async fn mujina_page() -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Html(include_str!("../../assets/dashboard.html")),
+    )
+}
+
+fn kv_file(path: &str) -> Vec<(String, String)> {
+    std::fs::read_to_string(path)
+        .map(|s| s.lines().filter_map(|l| l.split_once('=').map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))).collect())
+        .unwrap_or_default()
+}
+fn kv<'a>(v: &'a [(String, String)], k: &str) -> &'a str {
+    v.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str()).unwrap_or("")
+}
+
+async fn status() -> Json<Value> {
+    let t = runtime::telemetry_snapshot();
+    let live = kv_file("/tmp/nano3s_live.txt");
+    let fan = kv_file("/tmp/fan_status");
+    let s = runtime::lock();
+    let now = runtime::mono();
+    let tel = t.unwrap_or_default();
+    let (label, url, coin) = runtime::active_pool(&tel, &s.engine);
+    let accepted: u64 = tel.sources.iter().map(|x| x.accepted).sum();
+    let rejected: u64 = tel.sources.iter().map(|x| x.rejected).sum();
+    let ghs: f64 = kv(&live, "hashrate_ghs").parse().unwrap_or(0.0);
+    let ths = if ghs > 0.0 { ghs / 1000.0 } else { tel.hashrate as f64 / 1e12 };
+    let mode = kv(&live, "autotune_mode").to_string();
+    let slot_status = s.engine.status(now);
+    let slots: Vec<Value> = slot_status
+        .iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let slot = &s.engine.cfg.slots[i];
+            json!({
+                "index": i, "name": slot.name, "state": x.state, "on_backup": x.on_backup,
+                "live_share": x.live_share, "configured_share": x.configured_share, "coin": x.coin,
+                "recheck_in_secs": x.recheck_in_secs,
+            })
+        })
+        .collect();
+    let nd = s.net_difficulty;
+    let sources: Vec<Value> = tel.sources.iter().map(|x| json!({"name": x.name, "url": x.url, "connected": x.connected, "weight": x.weight, "accepted": x.accepted, "rejected": x.rejected})).collect();
+    Json(json!({
+        "ok": true,
+        "version": VERSION,
+        "hashrate_ths": ths,
+        "power_w": kv(&live, "power_w").parse::<f64>().ok(),
+        "temp_avg": kv(&live, "temp_avg").parse::<f64>().ok(),
+        "temp_max": kv(&live, "temp_max").parse::<f64>().ok(),
+        "chip_temps": kv(&live, "chip_temps"),
+        "fan_rpm": kv(&fan, "rpm").parse::<u64>().ok(),
+        "fan_duty": kv(&fan, "duty").parse::<u64>().ok(),
+        "mode": mode,
+        "mode_letter": sched::mode_letter(&mode),
+        "paused": kv(&live, "paused") == "1" || tel.paused,
+        "accepted": accepted,
+        "rejected": rejected,
+        "uptime_secs": tel.uptime_secs,
+        "active_pool": label,
+        "active_pool_url": url,
+        "active_coin": coin,
+        "slots": slots,
+        "sources": sources,
+        "profile": s.profile_name,
+        "sched_active": s.active_sched,
+        "network_difficulty": nd,
+        "block_height": s.block_height,
+        "odds_day_one_in": nd.map(|d| stats::one_in_per_day(ths * 1e12, d)),
+        "odds": nd.map(|d| json!({
+            "hour": stats::odds(ths * 1e12, d, 3600.0),
+            "day": stats::odds(ths * 1e12, d, 86400.0),
+            "week": stats::odds(ths * 1e12, d, 604800.0),
+            "month": stats::odds(ths * 1e12, d, 2592000.0),
+            "year": stats::odds(ths * 1e12, d, 31557600.0),
+        })),
+        "best": stats::snapshot(),
+        "blocks": store::load_blocks(),
+        "lcd_page": std::fs::read_to_string("/tmp/fb_page").unwrap_or_default().trim().to_string(),
+        "time_unix": runtime::unix_now(),
+        "timezone": s.scheds[3].timezone,
+    }))
+}
+
+async fn get_pools() -> Json<Value> {
+    let s = runtime::lock();
+    let st = s.engine.status(runtime::mono());
+    Json(json!({"ok": true, "config": s.base_pools, "effective": s.engine.cfg, "status": st, "profile": s.profile_name,
+        "coins": ["Auto","BTC","BCH","XEC","DGB","LCC","PPC","NMC","AUR","BC2","FB","BCH2","5TRAT"]}))
+}
+
+async fn put_pools(Json(set): Json<PoolSet>) -> ApiResult {
+    runtime::apply_user_pools(set).map_err(bad)?;
+    runtime::step();
+    runtime::write_status_file();
+    Ok(Json(json!({"ok": true})))
+}
+
+fn kind_index(kind: &str) -> Option<usize> {
+    sched::KINDS.iter().position(|k| *k == kind)
+}
+
+async fn get_sched(Path(kind): Path<String>) -> ApiResult {
+    let i = kind_index(&kind).ok_or_else(|| bad("unknown scheduler"))?;
+    let s = runtime::lock();
+    let utc = runtime::unix_now();
+    Ok(Json(json!({"ok": true, "kind": kind, "schedule": s.scheds[i], "active": s.active_sched[i],
+        "local_offset": sched::utc_offset(&s.scheds[i].timezone, utc), "timezones": sched::TIMEZONES})))
+}
+
+async fn put_sched(Path(kind): Path<String>, Json(t): Json<sched::Timetable>) -> ApiResult {
+    let i = kind_index(&kind).ok_or_else(|| bad("unknown scheduler"))?;
+    sched::validate(&kind, &t).map_err(bad)?;
+    store::save_sched(&kind, &t).map_err(oops)?;
+    {
+        let mut s = runtime::lock();
+        s.scheds[i] = t;
+        // force re-evaluation on the next step
+        s.active_sched[i] = Some(usize::MAX);
+    }
+    runtime::step();
+    runtime::write_status_file();
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn get_lcd() -> Json<Value> {
+    Json(json!({"ok": true, "lcd": store::load_lcd(), "themes": store::LCD_THEMES, "pages": store::LCD_PAGES,
+        "custom_logo": store::path(store::LOGO_RAW).exists(),
+        "backlight_note": "GPIO25 backlight is on/off; brightness below 100% is applied by dimming pixel values, 0% turns the backlight off"}))
+}
+
+async fn put_lcd(Json(l): Json<store::LcdSettings>) -> ApiResult {
+    l.validate().map_err(bad)?;
+    store::write_json(store::LCD_FILE, &l).map_err(oops)?;
+    runtime::write_status_file();
+    Ok(Json(json!({"ok": true, "lcd": l})))
+}
+
+async fn post_page(Json(v): Json<Value>) -> ApiResult {
+    let p = v.get("page").and_then(|x| x.as_str()).unwrap_or("");
+    let ok = ["hc-next", "hc-dismiss", "hc-splash", "hc-stats", "hc-mode", "hc-pools", "hc-best", "hc-network", "hc-clock", "hc-chips"].contains(&p);
+    if !ok {
+        return Err(bad("unknown page"));
+    }
+    std::fs::write("/tmp/fb_page", format!("{p}\n")).map_err(oops)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn get_logo() -> Response {
+    match std::fs::read(store::path(store::LOGO_RAW)) {
+        Ok(b) => ([(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "no-store")], b).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Body: the HCLG/RGB565(+A8) blob produced by the browser canvas conversion.
+async fn put_logo(body: Bytes) -> ApiResult {
+    if body.len() > 512 * 1024 {
+        return Err(bad("logo too large (max 512 KB)"));
+    }
+    let (w, h) = store::validate_logo(&body).map_err(bad)?;
+    std::fs::create_dir_all(store::dir()).map_err(oops)?;
+    store::atomic_write(&store::path(store::LOGO_RAW), &body).map_err(oops)?;
+    Ok(Json(json!({"ok": true, "width": w, "height": h})))
+}
+
+async fn delete_logo() -> ApiResult {
+    let _ = std::fs::remove_file(store::path(store::LOGO_RAW));
+    let _ = std::fs::remove_file(store::path(store::LOGO_PNG));
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn get_button() -> Json<Value> {
+    Json(json!({"ok": true, "button": store::load_button()}))
+}
+
+async fn put_button(Json(b): Json<store::ButtonSettings>) -> ApiResult {
+    if !(400..=3000).contains(&b.long_press_ms) {
+        return Err(bad("long_press_ms must be 400..3000"));
+    }
+    if !["level_mode", "level", "disabled"].contains(&b.long_action.as_str()) {
+        return Err(bad("long_action must be level_mode, level or disabled"));
+    }
+    store::write_json(store::BUTTON_FILE, &b).map_err(oops)?;
+    runtime::write_status_file();
+    Ok(Json(json!({"ok": true, "button": b})))
+}
+
+async fn get_cgminer() -> Json<Value> {
+    Json(json!({"ok": true, "cgminer": cgminer::load_settings()}))
+}
+
+async fn put_cgminer(Json(c): Json<cgminer::CgminerSettings>) -> ApiResult {
+    if c.port < 1024 {
+        return Err(bad("port must be >= 1024"));
+    }
+    cgminer::save_settings(&c).map_err(oops)?;
+    Ok(Json(json!({"ok": true, "cgminer": c})))
+}
+
+async fn get_best() -> Json<Value> {
+    let nd = runtime::lock().net_difficulty;
+    let mut v = stats::snapshot();
+    v["ok"] = json!(true);
+    v["network_difficulty"] = json!(nd);
+    v["block_height"] = json!(runtime::lock().block_height);
+    Json(v)
+}
+
+#[derive(serde::Deserialize)]
+struct ResetQ {
+    scope: Option<String>,
+}
+
+async fn reset_best(Query(q): Query<ResetQ>) -> Json<Value> {
+    match q.scope.as_deref() {
+        Some("all") => stats::reset_all_time(),
+        _ => stats::reset_session(),
+    }
+    Json(json!({"ok": true}))
+}
+
+async fn get_blocks() -> Json<Value> {
+    Json(json!({"ok": true, "blocks": store::load_blocks()}))
+}
+
+async fn add_block(Json(mut b): Json<store::BlockEntry>) -> ApiResult {
+    let mut list = store::load_blocks();
+    if b.id.trim().is_empty() {
+        b.id = format!("m{}", runtime::unix_now());
+    }
+    if b.time == 0 {
+        b.time = runtime::unix_now() as u64;
+    }
+    if b.status.is_empty() {
+        b.status = "pending".into();
+    }
+    check_status(&b.status).map_err(bad)?;
+    if list.iter().any(|x| x.id == b.id) {
+        return Err(bad("duplicate id"));
+    }
+    list.push(b);
+    store::save_blocks(&list).map_err(oops)?;
+    Ok(Json(json!({"ok": true, "blocks": list})))
+}
+
+fn check_status(s: &str) -> Result<(), String> {
+    if ["pending", "confirmed", "orphaned"].contains(&s) { Ok(()) } else { Err("status must be pending, confirmed or orphaned".into()) }
+}
+
+async fn put_block(Path(id): Path<String>, Json(v): Json<Value>) -> ApiResult {
+    let mut list = store::load_blocks();
+    let e = list.iter_mut().find(|x| x.id == id).ok_or((StatusCode::NOT_FOUND, Json(json!({"ok": false, "error": "no such block"}))))?;
+    if let Some(s) = v.get("status").and_then(|x| x.as_str()) {
+        check_status(s).map_err(bad)?;
+        e.status = s.into();
+    }
+    if let Some(n) = v.get("note").and_then(|x| x.as_str()) {
+        e.note = n.chars().take(200).collect();
+    }
+    if let Some(h) = v.get("height").and_then(|x| x.as_u64()) {
+        e.height = Some(h);
+    }
+    store::save_blocks(&list).map_err(oops)?;
+    Ok(Json(json!({"ok": true, "blocks": list})))
+}
+
+async fn delete_block(Path(id): Path<String>) -> ApiResult {
+    let mut list = store::load_blocks();
+    list.retain(|x| x.id != id);
+    store::save_blocks(&list).map_err(oops)?;
+    Ok(Json(json!({"ok": true, "blocks": list})))
+}
+
+/// Live mempool.space check: a block hash on the chain => confirmed; height
+/// occupied by a different hash => orphaned; unknown => pending.
+async fn check_block(Path(id): Path<String>) -> ApiResult {
+    let entry = store::load_blocks().into_iter().find(|x| x.id == id).ok_or((StatusCode::NOT_FOUND, Json(json!({"ok": false, "error": "no such block"}))))?;
+    if !entry.coin.is_empty() && entry.coin.to_ascii_uppercase() != "BTC" {
+        return Err(bad("live mempool check is only available for BTC blocks"));
+    }
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build().map_err(oops)?;
+    let mut result = String::from("unreachable");
+    let mut suggest: Option<&str> = None;
+    let hash = entry.hash.trim().to_ascii_lowercase();
+    if hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        match client.get(format!("https://mempool.space/api/block/{hash}")).send().await {
+            Ok(r) if r.status().is_success() => { result = "on chain".into(); suggest = Some("confirmed"); }
+            Ok(r) if r.status() == StatusCode::NOT_FOUND => {
+                result = "hash not found on chain".into();
+                if let Some(h) = entry.height
+                    && let Ok(r2) = client.get(format!("https://mempool.space/api/block-height/{h}")).send().await
+                    && r2.status().is_success()
+                {
+                    result = format!("height {h} is occupied by a different block");
+                    suggest = Some("orphaned");
+                }
+            }
+            Ok(r) => result = format!("mempool.space HTTP {}", r.status().as_u16()),
+            Err(_) => {}
+        }
+    } else if let Some(h) = entry.height {
+        if let Ok(r) = client.get(format!("https://mempool.space/api/block-height/{h}")).send().await {
+            result = if r.status().is_success() { format!("a block exists at height {h}; enter the block hash to compare") } else { format!("no block at height {h} yet") };
+        }
+    } else {
+        return Err(bad("enter a block hash or height first"));
+    }
+    let mut list = store::load_blocks();
+    if let Some(e) = list.iter_mut().find(|x| x.id == id) {
+        e.mempool = format!("{result} (unix {})", runtime::unix_now());
+        if let Some(s) = suggest {
+            e.status = s.into();
+        }
+    }
+    store::save_blocks(&list).map_err(oops)?;
+    Ok(Json(json!({"ok": true, "result": result, "blocks": list})))
+}
+
+async fn export_backup() -> Response {
+    let doc = store::export_backup();
+    (
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CONTENT_DISPOSITION, "attachment; filename=\"hcukos-nano3s-settings.json\""),
+        ],
+        serde_json::to_string_pretty(&doc).unwrap_or_default(),
+    )
+        .into_response()
+}
+
+async fn import_backup(Json(doc): Json<store::BackupDoc>) -> ApiResult {
+    let restored = store::import_backup(&doc).map_err(bad)?;
+    {
+        let mut s = runtime::lock();
+        if let Some(p) = store::load_pools() {
+            s.base_pools = p.clone();
+            s.engine.set_config(p, runtime::mono());
+        }
+        for (i, k) in sched::KINDS.iter().enumerate() {
+            s.scheds[i] = store::load_sched(k);
+            s.active_sched[i] = Some(usize::MAX);
+        }
+    }
+    runtime::step();
+    runtime::write_status_file();
+    Ok(Json(json!({"ok": true, "restored": restored})))
+}
+
+/// Power / mode control: {"action":"pause"|"resume"} or {"mode":"L"|"M"|"H"|quiet|efficient|balanced|max_hash}
+async fn control(Json(v): Json<Value>) -> ApiResult {
+    let line = if let Some(a) = v.get("action").and_then(|x| x.as_str()) {
+        match a {
+            "pause" => "pause".to_string(),
+            "resume" => "resume".to_string(),
+            _ => return Err(bad("action must be pause or resume")),
+        }
+    } else if let Some(l) = v.get("level").and_then(|x| x.as_str()) {
+        let l = match l.to_ascii_lowercase().as_str() {
+            "low" | "l" => "low",
+            "medium" | "med" | "m" => "medium",
+            "high" | "h" => "high",
+            _ => return Err(bad("level must be low, medium or high")),
+        };
+        format!("hc_level:{l}")
+    } else if let Some(m) = v.get("mode").and_then(|x| x.as_str()) {
+        let p = sched::mode_profile(m).ok_or_else(|| bad("unknown mode"))?;
+        format!("auto_tune:{p}")
+    } else {
+        return Err(bad("expected action or mode"));
+    };
+    std::fs::write("/tmp/mujina_control", format!("{line}\n")).map_err(oops)?;
+    if line.starts_with("auto_tune:") || line.starts_with("hc_level:") {
+        let _ = std::fs::write("/tmp/fb_page", "hc-mode\n");
+    }
+    Ok(Json(json!({"ok": true, "sent": line})))
+}
+

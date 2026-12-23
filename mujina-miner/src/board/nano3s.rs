@@ -648,7 +648,7 @@ fn reclaim_mntapp_space_in(
 }
 
 #[cfg(all(feature = "nano3s", target_arch = "riscv64"))]
-mod companion_binaries {
+pub(crate) mod companion_binaries {
     use super::reclaim_mntapp_space_in;
     const IPC6_LOG_RECLAIM_THRESHOLD_BYTES: u64 = 512 * 1024;
     use std::fs;
@@ -682,6 +682,16 @@ mod companion_binaries {
         env!("CARGO_MANIFEST_DIR"),
         "/../target/riscv64gc-unknown-linux-gnu/release/ble_setup.stripped"
     ));
+
+    /// hcukOS: sizes of the /mntapp companions this minerd would re-stage on
+    /// the next boot (used by the pre-flash /mntapp free-space check).
+    pub fn mntapp_companion_sizes() -> Vec<u64> {
+        vec![
+            EMBEDDED_FB_BUTTON.len() as u64,
+            EMBEDDED_STARTUP_SH.len() as u64,
+            EMBEDDED_RTOS_CORE.len() as u64,
+        ]
+    }
 
     pub fn sync_companion_binaries() {
         reclaim_mntapp_space_in(
@@ -2160,6 +2170,21 @@ fn read_and_clear_control_file() -> Option<String> {
     }
     let cmd = cmd.to_string();
     let _ = std::fs::write(MUJINA_CONTROL_FILE, "");
+    // hcukOS: "hc_level:low|medium|high" (front-button long press, web
+    // "Hardware level") selects one of the three calibrated anchor points
+    // LOW [210..270] / MED [338..398] / HIGH [420..480] MHz with its anchor
+    // voltage, applied through the normal manual "tune:" path (which also
+    // turns AutoTune off, like any manual tune).
+    if let Some(level) = cmd.strip_prefix("hc_level:") {
+        let (f, v) = match level.trim() {
+            "low" | "l" => ([210, 230, 250, 270], 3392),
+            "medium" | "med" | "m" => ([338, 358, 378, 398], 3496),
+            "high" | "h" => ([420, 440, 460, 480], 3704),
+            _ => return None,
+        };
+        eprintln!("[nano3s] hcukOS hardware level -> {}", level.trim());
+        return Some(format!("tune:{},{},{},{},{},,", f[0], f[1], f[2], f[3], v));
+    }
     Some(cmd)
 }
 

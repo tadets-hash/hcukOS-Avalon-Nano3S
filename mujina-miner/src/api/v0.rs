@@ -1810,9 +1810,18 @@ const BUNDLE_MAGIC: &[u8; 8] = b"MJBUNDL1";
         (status = INTERNAL_SERVER_ERROR, description = "Write, chmod, or rename failed"),
     ),
 )]
-async fn post_firmware_bundle(body: Body) -> Result<Json<FirmwareBundleResponse>, (StatusCode, String)> {
+async fn post_firmware_bundle(
+    headers: axum::http::HeaderMap,
+    body: Body,
+) -> Result<Json<FirmwareBundleResponse>, (StatusCode, String)> {
+    // hcukOS safety: optional whole-bundle SHA-256 from the hcukOS web UI.
+    let expected_sha = headers
+        .get("x-hcukos-sha256")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.to_string());
     handle_firmware_bundle_with(
         body,
+        expected_sha,
         &FIRMWARE_UPLOAD_LOCK,
         &firmware_target_path,
         &free_space_bytes,
@@ -1821,8 +1830,56 @@ async fn post_firmware_bundle(body: Body) -> Result<Json<FirmwareBundleResponse>
     .await
 }
 
+/// hcukOS: rebuild the classic MJBUNDL1 byte stream from the staged
+/// sections (minerd, harness) and hash it, so the digest matches the
+/// SHA-256 of the uploaded .mjbundl file.
+fn hcukos_bundle_digest(staged: &[(&'static str, PathBuf, PathBuf)]) -> std::io::Result<String> {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    h.update(BUNDLE_MAGIC);
+    for target in ["mujina-minerd", "harness"] {
+        match staged.iter().find(|(t, _, _)| *t == target) {
+            Some((_, _, path)) => {
+                let data = std::fs::read(path)?;
+                h.update((data.len() as u32).to_le_bytes());
+                h.update(&data);
+            }
+            None => h.update(0u32.to_le_bytes()),
+        }
+    }
+    Ok(crate::hcukos::fwsafety::hex(&h.finalize()))
+}
+
+/// hcukOS: check /mntapp has room for the companion re-staging that the new
+/// minerd performs on its first boot.
+fn hcukos_check_mntapp() -> Result<(), (StatusCode, String)> {
+    if !std::path::Path::new("/mntapp").is_dir() {
+        return Ok(());
+    }
+    #[allow(unused_mut)]
+    let mut sizes: Vec<u64> = Vec::new();
+    #[cfg(all(feature = "nano3s", target_arch = "riscv64"))]
+    {
+        sizes = crate::board::nano3s::companion_binaries::mntapp_companion_sizes();
+    }
+    for p in [
+        "/mntapp/release/linux/app/fb_button",
+        "/mntapp/release/linux/app/mujina_display_startup.sh",
+        "/mntapp/release/rtt/rtos_core.elf",
+    ] {
+        if let Ok(m) = std::fs::metadata(p) {
+            sizes.push(m.len());
+        }
+    }
+    let free = crate::hcukos::fwsafety::free_space_bytes(std::path::Path::new("/mntapp"));
+    crate::hcukos::fwsafety::check_mntapp(free, &sizes)
+        .map(|_| ())
+        .map_err(|e| (StatusCode::INSUFFICIENT_STORAGE, e))
+}
+
 async fn handle_firmware_bundle_with<F>(
     body: Body,
+    expected_sha: Option<String>,
     upload_lock: &tokio::sync::Mutex<()>,
     resolve_target: &(dyn Fn(&str) -> Option<(PathBuf, PathBuf)> + Sync),
     free_space: &(dyn Fn(&FsPath) -> Option<u64> + Sync),
@@ -1840,6 +1897,9 @@ where
 
     let bad = |msg: &str| (StatusCode::BAD_REQUEST, format!("malformed bundle: {msg}"));
     let mut reader = StreamReader::new(body.into_data_stream());
+
+    // hcukOS: /mntapp headroom pre-check before anything is written.
+    hcukos_check_mntapp()?;
 
     let mut magic = [0u8; 8];
     if !reader.read_exact_or_eof(&mut magic).await? || &magic != BUNDLE_MAGIC {
@@ -1929,6 +1989,18 @@ where
     if reader.next_chunk().await?.is_some() {
         return Err(bad("trailing bytes after section 2"));
     }
+
+    // hcukOS: verify the whole-bundle SHA-256 when the client sent one
+    // (before any staged file is swapped in; the cleanup guard removes
+    // staged files on return).
+    let actual = hcukos_bundle_digest(&staged).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not re-read staged firmware for SHA-256 check: {e}"),
+        )
+    })?;
+    crate::hcukos::fwsafety::check_sha256(&actual, expected_sha.as_deref(), false)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
 
     let swap_pairs = staged
         .iter()
@@ -2429,6 +2501,7 @@ mod tests {
         let rebooted = AtomicBool::new(false);
         let res = handle_firmware_bundle_with(
             chunked_body(bundle, 1024),
+            None,
             &tokio::sync::Mutex::new(()),
             &dir.resolver(),
             &|_| Some(256 * 1024 * 1024),
@@ -2466,6 +2539,7 @@ mod tests {
         let rebooted = AtomicBool::new(false);
         let (status, msg) = handle_firmware_bundle_with(
             chunked_body(bundle, 512),
+            None,
             &tokio::sync::Mutex::new(()),
             &dir.resolver(),
             &|_| Some(256 * 1024 * 1024),
@@ -2492,6 +2566,7 @@ mod tests {
         let rebooted = AtomicBool::new(false);
         let (status, msg) = handle_firmware_bundle_with(
             chunked_body(bundle, 4096),
+            None,
             &tokio::sync::Mutex::new(()),
             &dir.resolver(),
             &|_| Some(256 * 1024 * 1024),
@@ -2520,6 +2595,7 @@ mod tests {
         let rebooted = AtomicBool::new(false);
         let (status, msg) = handle_firmware_bundle_with(
             chunked_body(bundle, 4096),
+            None,
             &tokio::sync::Mutex::new(()),
             &dir.resolver(),
             &|_| Some(256 * 1024 * 1024),
@@ -2546,6 +2622,7 @@ mod tests {
         let rebooted = AtomicBool::new(false);
         let (status, msg) = handle_firmware_bundle_with(
             chunked_body(bundle, 4096),
+            None,
             &tokio::sync::Mutex::new(()),
             &dir.resolver(),
             &|_| Some(256 * 1024 * 1024),
@@ -2585,6 +2662,7 @@ mod tests {
         let rebooted = AtomicBool::new(false);
         let res = handle_firmware_bundle_with(
             body,
+            None,
             &tokio::sync::Mutex::new(()),
             &dir.resolver(),
             &|_| Some(256 * 1024 * 1024),
@@ -2611,6 +2689,7 @@ mod tests {
         let rebooted = AtomicBool::new(false);
         let res = handle_firmware_bundle_with(
             chunked_body(bundle, 4096),
+            None,
             &tokio::sync::Mutex::new(()),
             &dir.resolver(),
             &|_| {
@@ -2684,6 +2763,7 @@ mod tests {
 
             let (status, msg) = handle_firmware_bundle_with(
                 chunked_body(bundle.clone(), 1024),
+                None,
                 &lock,
                 &dir.resolver(),
                 &|_| Some(256 * 1024 * 1024),
@@ -2712,6 +2792,7 @@ mod tests {
         // Once the first upload finishes and drops the guard, the next upload succeeds.
         let res = handle_firmware_bundle_with(
             chunked_body(bundle, 1024),
+            None,
             &lock,
             &dir.resolver(),
             &|_| Some(256 * 1024 * 1024),
