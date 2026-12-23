@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>MUJINA // POOL</title>
+<title>hcukOS · Avalon Nano 3S // Pool</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700;900&family=Share+Tech+Mono&display=swap" rel="stylesheet">
 <style>
@@ -394,18 +394,14 @@
   </div>
   <div class="msg" id="poolMsg"></div>
   <div style="margin-top:14px;text-align:center;font-size:11px;color:var(--dim);letter-spacing:.04em">
-    Built by <a href="https://ixtech.xyz/?utm_source=mujina&amp;utm_medium=pool_footer" target="_blank" rel="noopener" style="color:var(--cyan);text-decoration:none">IxTech</a> ·
-    <a href="https://flash.ixtech.xyz/" target="_blank" rel="noopener" style="color:var(--cyan);text-decoration:none">Web Flasher</a> ·
-    <a href="https://stats.ixtech-pool.xyz/?utm_source=mujina&amp;utm_medium=pool_footer" target="_blank" rel="noopener" style="color:var(--cyan);text-decoration:none">IxTech Pool</a> ·
-    <a href="https://github.com/IxTechCrypto/mujina" target="_blank" rel="noopener" style="color:var(--cyan);text-decoration:none">GitHub</a>
+    Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot<br>Built on Mujina by IxTech and the 256 Foundation, with hardware &amp; :4028 API reference from Canaan&#39;s open Linux SDK · GPL-3.0 · <a href="/" style="color:var(--cyan);text-decoration:none">hcukOS home</a>
   </div>
 </div>
 
 <script>
 function $(id) { return document.getElementById(id); }
 const POOL_PRESETS = [
-  { label: 'IxTech Pool (ixtech-pool.xyz:3456)', url: 'stratum+tcp://ixtech-pool.xyz:3456', pass: 'x' },
-  { label: 'AtlasPool Solo (solo.atlaspool.io:3333)', url: 'stratum+tcp://solo.atlaspool.io:3333', pass: 'x' },
+    { label: 'AtlasPool Solo (solo.atlaspool.io:3333)', url: 'stratum+tcp://solo.atlaspool.io:3333', pass: 'x' },
   { label: 'CKPool Solo (solo.ckpool.org:3333)', url: 'stratum+tcp://solo.ckpool.org:3333', pass: 'x' },
   { label: 'Parasite Pool (parasite.wtf:42069)', url: 'stratum+tcp://parasite.wtf:42069', pass: 'x' },
   { label: 'Public Pool (public-pool.io:21496)', url: 'stratum+tcp://public-pool.io:21496', pass: 'x' },
@@ -431,7 +427,7 @@ function gh(h) {
 }
 
 function blank() {
-  return { url: 'stratum+tcp://ixtech-pool.xyz:3456', user: '', password: '', weight: 0, password_set: false,
+  return { url: '', user: '', password: '', weight: 0, password_set: false,
     connected: false, difficulty: null, accepted: 0, rejected: 0, hashrate_10m: 0, hashrate_1h: 0, reject_reasons: [] };
 }
 

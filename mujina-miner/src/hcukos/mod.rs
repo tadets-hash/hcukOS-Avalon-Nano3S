@@ -5,6 +5,7 @@
 pub mod cgminer;
 pub mod coin;
 pub mod fwsafety;
+pub mod level;
 pub mod pools;
 pub mod runtime;
 pub mod sched;

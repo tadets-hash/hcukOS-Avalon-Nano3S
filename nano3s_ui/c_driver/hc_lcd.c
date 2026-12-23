@@ -48,6 +48,8 @@ LV_FONT_DECLARE(hc_font_raj15);
 LV_FONT_DECLARE(hc_font_raj16);
 
 static const char *STATUS_FILE = "/tmp/hcukos_status.txt";
+static const char *WAKE_FILE = "/tmp/hcukos_lcd_wake";
+static const char *DARK_FILE = "/tmp/hcukos_lcd_dark";
 static const char *PAGE_FILE = "/tmp/fb_page";
 static const char *LIVE_FILE = "/tmp/nano3s_live.txt";
 static const char *FAN_FILE = "/tmp/fan_status";
@@ -254,6 +256,11 @@ typedef struct {
     int splash_secs;
     char fan[8], rssi[12], ssid[40], temp[8];
     char chip_temps[128];
+    /* hcukOS power/sleep settings + fault */
+    int timeout_min, quiet, wake_block, wake_best;
+    char quiet_mode[8], fault[12];
+    double voltage;
+    long fan_rpm;
 } st_t;
 static st_t S;
 
@@ -322,6 +329,12 @@ static void load_state(void) {
     S.brightness = (int)kvl("lcd_brightness", 80);
     S.show_logo = (int)kvl("lcd_show_logo", 1);
     S.dots = (int)kvl("lcd_dots", 1);
+    S.timeout_min = (int)kvl("lcd_timeout_min", 0);
+    S.quiet = (int)kvl("lcd_quiet", 0);
+    cp(S.quiet_mode, sizeof S.quiet_mode, kvs("lcd_quiet_mode", "off"));
+    S.wake_block = (int)kvl("lcd_wake_block", 1);
+    S.wake_best = (int)kvl("lcd_wake_best", 0);
+    cp(S.fault, sizeof S.fault, kvs("fault", ""));
     S.clock24 = (int)kvl("lcd_clock24", 1);
     S.splash_carousel = (int)kvl("lcd_splash_carousel", 0);
     S.splash_secs = (int)kvl("lcd_splash_secs", 4);
@@ -338,6 +351,7 @@ static void load_state(void) {
     if (!strcmp(S.pw, "-") || !S.pw[0]) cp(S.pw, sizeof S.pw, kvs("power_w", "-"));
     kv_load(FAN_FILE);
     cp(S.fan, sizeof S.fan, kvs("duty", ""));
+    S.fan_rpm = kvl("rpm", -1);
 
     /* wifi */
     S.rssi[0] = 0; S.ssid[0] = 0;
@@ -955,7 +969,7 @@ static void alert_block(int best) {
     center(188, "press button to dismiss", &hc_font_raj11, T.muted);
 }
 
-static void alert_fault(const char *reason, const char *detail, const char *hint, const char *code) {
+static void alert_fault2(const char *reason, const char *detail, const char *hint, const char *hint2, const char *code) {
     lv_obj_t *r = ring(115, 5, T.danger);
     (void)r;
     center(30, "!", &hc_font_orb24, T.danger);
@@ -963,10 +977,42 @@ static void alert_fault(const char *reason, const char *detail, const char *hint
     center(98, reason, &hc_font_raj16, T.text);
     center(120, detail, &hc_font_raj13, T.muted);
     rect(70, 140, 100, 1, T.line, 0);
-    center(148, hint, &hc_font_raj13, T.gold_hi);
+    center(hint2 ? 146 : 148, hint, &hc_font_raj13, T.gold_hi);
+    if (hint2) center(166, hint2, &hc_font_raj13, T.gold_hi);
     char c[40];
-    snprintf(c, sizeof c, "%s \xC2\xB7 press to dismiss", code);
+    snprintf(c, sizeof c, "%s · press to dismiss", code);
     center(190, c, &hc_font_raj11, T.muted);
+}
+
+/* Pick the active fault: minerd's debounced classification ("fault=" in the
+ * status file) when present, otherwise local overheat detection. */
+static const char *current_fault(void) {
+    if (S.fault[0]) return S.fault;
+    kv_load(LIVE_FILE);
+    if (kvd("temp_max", 0) >= 95.0) return "therm";
+    return "";
+}
+
+static void draw_fault(const char *f) {
+    char d[48];
+    kv_load(LIVE_FILE);
+    if (!strcmp(f, "fan")) {
+        if (S.fan_rpm >= 0) snprintf(d, sizeof d, "FAN %ld RPM · target %s%%", S.fan_rpm, S.fan[0] ? S.fan : "-");
+        else snprintf(d, sizeof d, "FAN stopped · target %s%%", S.fan[0] ? S.fan : "-");
+        alert_fault2("FAN STOPPED", d, "Check fan cable & blades", "Hashing paused for safety", "F-FAN");
+    } else if (!strcmp(f, "pwr")) {
+        double v = kvd("voltage_mv", 0);
+        snprintf(d, sizeof d, "CORE %d mV · expected 3392-3704", (int)v);
+        alert_fault2("POWER FAULT", d, "Check power supply & cable", "Voltage out of range", "F-PWR");
+    } else if (!strcmp(f, "asic")) {
+        double ipc = kvd("ipc_connected", 1);
+        snprintf(d, sizeof d, "%s", ipc == 0 ? "Board comms lost (IPC)" : "No hashrate from ASIC board");
+        alert_fault2("ASIC ERROR", d, "Check board & ribbon cable", "Restart miner if it persists", "F-ASIC");
+    } else {
+        double tmax = kvd("temp_max", 0);
+        snprintf(d, sizeof d, "ASIC %.0f°""C · limit 95°""C", tmax);
+        alert_fault2("OVERHEAT", d, "Hashing paused to cool", "Check fan & airflow", "F-THERM");
+    }
 }
 
 /* ---------------------------------------------------------------- main loop */
@@ -999,6 +1045,7 @@ static const char *canon_page(const char *p) {
  * The ST7789 panel is mounted fixed; rotation is applied in software by
  * writing each flushed area rotated into /dev/fb0. The backlight (GPIO25)
  * is on/off only, so brightness < 100 is done by scaling pixel values. */
+int hc_eff_brightness = -1; /* >=0 overrides S.brightness (timeout / quiet hours / wake) */
 static uint16_t hc_rot_buf[W * H];
 static int hc_bl_state = -1;
 
@@ -1017,7 +1064,7 @@ static uint16_t hc_dim(uint16_t c, int b) {
 
 int hc_lcd_flush_hook(const lv_area_t *area, lv_color_t *color_p) {
     int rot = ((S.rotation % 360) + 360) % 360;
-    int b = S.brightness;
+    int b = hc_eff_brightness >= 0 ? hc_eff_brightness : S.brightness;
     if (b < 0) b = 0;
     if (b > 100) b = 100;
     hc_backlight(b > 0);
@@ -1081,7 +1128,14 @@ void hc_lcd_run(void (*wifi_setup_frame)(uint32_t)) {
     char shown[24] = "";
     uint32_t last_draw = 0;
     int fault_ack = 0;
-    int fault_active = 0;
+    int fault_showing = 0;
+    char fault_kind[12] = "";
+    /* sleep / wake */
+    uint32_t last_activity = boot;
+    long wake_seen = -1;
+    struct stat wst;
+    uint32_t wake_until_ms = 0;
+    int was_dark = 0;
 
     for (;;) {
         uint32_t now = now_ms();
@@ -1092,6 +1146,19 @@ void hc_lcd_run(void (*wifi_setup_frame)(uint32_t)) {
 
         char pg[64] = "";
         read_small(PAGE_FILE, pg, sizeof pg);
+        if (strcmp(pg, last_btn) != 0 && last_btn[0]) last_activity = now;
+        /* dark-screen wake request from fb_button (press while LCD dark) */
+        {
+            char wc[24] = "";
+            read_small(WAKE_FILE, wc, sizeof wc);
+            long wv = wc[0] ? atol(wc) : -1;
+            if (wv != wake_seen) {
+                /* ignore a stale wake file left from before this start */
+                if (wake_seen != -1 && wv >= 0) wake_until_ms = now + 30000;
+                else if (wake_seen == -1 && wv >= 0 && stat(WAKE_FILE, &wst) == 0 && time(NULL) - wst.st_mtime <= 2) wake_until_ms = now + 30000;
+                wake_seen = wv;
+            }
+        }
         if (strcmp(pg, last_btn) != 0) {
             /* button / web changed the page file */
             const char *c = canon_page(pg);
@@ -1134,6 +1201,32 @@ void hc_lcd_run(void (*wifi_setup_frame)(uint32_t)) {
             page_since = now;
         }
 
+        /* ---- sleep: screen timeout, quiet hours, wake ---- */
+        int dark = 0, clock_only = 0, dim10 = 0;
+        int awake_override = (wake_until_ms && (int32_t)(wake_until_ms - now) > 0);
+        {
+            const char *al = S.alert;
+            int alert_on = al[0] && strcmp(al, alert_dismissed);
+            if (alert_on && !strcmp(al, "block") && S.wake_block) awake_override = 1;
+            if (alert_on && !strcmp(al, "best") && S.wake_best) awake_override = 1;
+            if (S.fault[0] && !fault_ack) awake_override = 1;
+        }
+        if (S.timeout_min > 0 && (now - last_activity) / 1000 >= (uint32_t)S.timeout_min * 60) dark = 1;
+        if (S.quiet) {
+            if (!strcmp(S.quiet_mode, "dim")) dim10 = 1;
+            else if (!strcmp(S.quiet_mode, "clock")) { dim10 = 1; clock_only = 1; }
+            else dark = 1;
+        }
+        if (S.brightness <= 0) dark = 1;
+        if (dark && awake_override) dark = 0;
+        if (dark && !was_dark) { /* publish dark state for fb_button */ }
+        was_dark = dark;
+        {
+            FILE *df = fopen(DARK_FILE, "w");
+            if (df) { fputs(dark ? "1\n" : "0\n", df); fclose(df); }
+        }
+        hc_eff_brightness = dark ? 0 : (dim10 && !awake_override ? (S.brightness < 10 ? S.brightness : 10) : S.brightness);
+
         /* decide what to show */
         char want[24];
         int idx = cur;
@@ -1147,6 +1240,10 @@ void hc_lcd_run(void (*wifi_setup_frame)(uint32_t)) {
         else if (cur == -2) cp(want, sizeof want, "chips");
         else cp(want, sizeof want, pages[idx < 0 ? 0 : idx]);
         if (!S.alert[0]) { alert_dismissed[0] = 0; last_alert[0] = 0; }
+
+        if (clock_only && !dark && splash_done && strncmp(want, "alert", 5) && strncmp(want, "wifi", 4)) {
+            cp(want, sizeof want, "clock");
+        }
 
         if (!strcmp(want, "wifi")) {
             if (wifi_setup_frame) wifi_setup_frame(now);
@@ -1172,16 +1269,16 @@ void hc_lcd_run(void (*wifi_setup_frame)(uint32_t)) {
             else if (!strcmp(want, "alert-block")) alert_block(0);
             else if (!strcmp(want, "alert-best")) alert_block(1);
             else page_stats(di);
-            /* fault overlay: overheat */
-            kv_load(LIVE_FILE);
-            double tmax = kvd("temp_max", 0);
-            if (tmax < 95.0) { fault_ack = 0; fault_active = 0; }
-            else if (!fault_active) { fault_active = 1; fault_ack = 0; }
-            if (tmax >= 95.0 && splash_done && !fault_ack) {
-                clear_screen();
-                char d[40];
-                snprintf(d, sizeof d, "ASIC %.0f\xC2\xB0""C \xC2\xB7 limit 95\xC2\xB0""C", tmax);
-                alert_fault("OVERHEAT", d, "Check fan & airflow", "F-THERM");
+            /* fault overlay: overheat / fan / power / ASIC */
+            {
+                const char *f = current_fault();
+                if (!f[0]) { fault_ack = 0; fault_kind[0] = 0; }
+                else if (strcmp(f, fault_kind)) { cp(fault_kind, sizeof fault_kind, f); fault_ack = 0; }
+                if (f[0] && splash_done && !fault_ack) {
+                    clear_screen();
+                    draw_fault(f);
+                    fault_showing = 1;
+                } else fault_showing = 0;
             }
         }
         lv_timer_handler();

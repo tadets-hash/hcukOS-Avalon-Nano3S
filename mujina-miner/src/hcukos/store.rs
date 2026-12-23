@@ -87,6 +87,73 @@ pub struct LcdSettings {
     /// show the L/M/H badge on the stats page
     pub show_mode_badge: bool,
     pub clock_24h: bool,
+    /// show the carousel page dots
+    #[serde(default = "yes")]
+    pub show_dots: bool,
+    /// screen timeout in minutes of no button/web activity; 0 = always on
+    #[serde(default)]
+    pub timeout_min: u16,
+    /// LCD Quiet Hours (independent of the LCD scheduler)
+    #[serde(default)]
+    pub quiet_enabled: bool,
+    /// Bit 0 = Monday ... bit 6 = Sunday (day the window starts)
+    #[serde(default = "alldays")]
+    pub quiet_days: u8,
+    #[serde(default = "quiet_start_default")]
+    pub quiet_start: String,
+    #[serde(default = "quiet_end_default")]
+    pub quiet_end: String,
+    #[serde(default = "tz_default")]
+    pub quiet_tz: String,
+    /// off | dim | clock
+    #[serde(default = "quiet_mode_default")]
+    pub quiet_mode: String,
+    #[serde(default = "yes")]
+    pub wake_on_block: bool,
+    #[serde(default)]
+    pub wake_on_best: bool,
+    /// LCD theme follows the web UI theme
+    #[serde(default)]
+    pub follow_web_theme: bool,
+    /// last web UI theme (hcukos | dark | cyber), used when follow_web_theme
+    #[serde(default = "web_theme_default")]
+    pub web_theme: String,
+}
+
+fn yes() -> bool { true }
+fn alldays() -> u8 { 0x7f }
+fn quiet_start_default() -> String { "23:00".into() }
+fn quiet_end_default() -> String { "07:00".into() }
+fn tz_default() -> String { "Europe/London".into() }
+fn quiet_mode_default() -> String { "off".into() }
+fn web_theme_default() -> String { "hcukos".into() }
+
+/// Map a web UI theme to the matching LCD theme.
+pub fn lcd_theme_for_web(web: &str) -> &'static str {
+    match web {
+        "cyber" => "cyber",
+        _ => "hcukos",
+    }
+}
+
+/// Is the quiet-hours window active at unix time UTC?
+pub fn quiet_active(l: &LcdSettings, utc: i64) -> bool {
+    if !l.quiet_enabled {
+        return false;
+    }
+    let (wd, minute, _) = super::sched::local_day_minute(&l.quiet_tz, utc);
+    let prev = (wd + 6) % 7;
+    let (Some(s), Some(e)) = (super::sched::parse_hhmm(&l.quiet_start), super::sched::parse_hhmm(&l.quiet_end)) else {
+        return false;
+    };
+    let on = |d: u8| l.quiet_days & (1 << d) != 0;
+    if s == e {
+        on(wd)
+    } else if s < e {
+        on(wd) && minute >= s && minute < e
+    } else {
+        (on(wd) && minute >= s) || (on(prev) && minute < e)
+    }
 }
 
 pub const LCD_PAGES: [&str; 7] = ["stats", "mode", "split", "best", "network", "clock", "splash"];
@@ -104,6 +171,18 @@ impl Default for LcdSettings {
             show_logo: true,
             show_mode_badge: true,
             clock_24h: true,
+            show_dots: true,
+            timeout_min: 0,
+            quiet_enabled: false,
+            quiet_days: 0x7f,
+            quiet_start: quiet_start_default(),
+            quiet_end: quiet_end_default(),
+            quiet_tz: tz_default(),
+            quiet_mode: quiet_mode_default(),
+            wake_on_block: true,
+            wake_on_best: false,
+            follow_web_theme: false,
+            web_theme: web_theme_default(),
         }
     }
 }
@@ -129,6 +208,24 @@ impl LcdSettings {
             if !LCD_PAGES.contains(&p.as_str()) {
                 return Err(format!("unknown page {p:?}"));
             }
+        }
+        if self.timeout_min > 60 {
+            return Err("screen timeout must be 0 (always on) or 1..60 minutes".into());
+        }
+        if !["off", "dim", "clock"].contains(&self.quiet_mode.as_str()) {
+            return Err("quiet hours mode must be off, dim or clock".into());
+        }
+        if super::sched::parse_hhmm(&self.quiet_start).is_none() || super::sched::parse_hhmm(&self.quiet_end).is_none() {
+            return Err("quiet hours start/end must be HH:MM".into());
+        }
+        if self.quiet_days == 0 || self.quiet_days > 0x7f {
+            return Err("quiet hours needs at least one day".into());
+        }
+        if !super::sched::TIMEZONES.contains(&self.quiet_tz.as_str()) {
+            return Err(format!("unknown timezone {:?}", self.quiet_tz));
+        }
+        if !["hcukos", "dark", "cyber"].contains(&self.web_theme.as_str()) {
+            return Err("web theme must be hcukos, dark or cyber".into());
         }
         Ok(())
     }
@@ -360,6 +457,56 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn lcd_new_settings_defaults_and_validation() {
+        let l = LcdSettings::default();
+        assert!(l.show_dots && l.wake_on_block && !l.wake_on_best && !l.follow_web_theme);
+        assert_eq!((l.timeout_min, l.quiet_enabled, l.quiet_mode.as_str()), (0, false, "off"));
+        assert_eq!((l.quiet_start.as_str(), l.quiet_end.as_str(), l.quiet_tz.as_str()), ("23:00", "07:00", "Europe/London"));
+        // old config files without the new keys load with defaults
+        let old: LcdSettings = serde_json::from_str(r#"{"theme":"cyan","brightness":50}"#).unwrap();
+        assert!(old.show_dots && old.timeout_min == 0 && old.theme == "cyan");
+        let mut b = l.clone();
+        b.timeout_min = 61;
+        assert!(b.validate().is_err());
+        let mut b = l.clone();
+        b.quiet_mode = "blink".into();
+        assert!(b.validate().is_err());
+        let mut b = l.clone();
+        b.quiet_start = "25:00".into();
+        assert!(b.validate().is_err());
+        let mut b = l.clone();
+        b.timeout_min = 5;
+        b.quiet_mode = "clock".into();
+        assert!(b.validate().is_ok());
+        let j = serde_json::to_string(&b).unwrap();
+        assert_eq!(serde_json::from_str::<LcdSettings>(&j).unwrap(), b);
+    }
+
+    #[test]
+    fn quiet_hours_window_london() {
+        let mut l = LcdSettings::default();
+        l.quiet_enabled = true;
+        // 2026-12-23 is a Wednesday; GMT in winter.
+        let t = |h: i64, m: i64, d: i64| 1_797_984_000 + d * 86_400 + h * 3600 + m * 60;
+        assert!(quiet_active(&l, t(23, 30, 0)));
+        assert!(quiet_active(&l, t(3, 0, 1)), "overnight continues next day");
+        assert!(!quiet_active(&l, t(12, 0, 0)));
+        assert!(!quiet_active(&l, t(7, 0, 1)), "end is exclusive");
+        l.quiet_days = 1;
+        assert!(!quiet_active(&l, t(23, 30, 0)), "Wednesday start not selected");
+        l.quiet_enabled = false;
+        l.quiet_days = 0x7f;
+        assert!(!quiet_active(&l, t(23, 30, 0)));
+    }
+
+    #[test]
+    fn web_theme_mapping() {
+        assert_eq!(lcd_theme_for_web("cyber"), "cyber");
+        assert_eq!(lcd_theme_for_web("hcukos"), "hcukos");
+        assert_eq!(lcd_theme_for_web("dark"), "hcukos");
+    }
+
     fn lcd_defaults_validate() {
         assert!(LcdSettings::default().validate().is_ok());
         let mut l = LcdSettings::default();

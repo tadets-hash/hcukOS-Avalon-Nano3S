@@ -2183,6 +2183,11 @@ fn read_and_clear_control_file() -> Option<String> {
             _ => return None,
         };
         eprintln!("[nano3s] hcukOS hardware level -> {}", level.trim());
+        // Persist exactly like a web tuning change (/data/userconfig/tuning.conf)
+        // so a front-button level change survives a reboot.
+        if let Err(e) = crate::hcukos::level::persist_level(level.trim()) {
+            eprintln!("[nano3s] hcukOS hardware level persist failed: {e}");
+        }
         return Some(format!("tune:{},{},{},{},{},,", f[0], f[1], f[2], f[3], v));
     }
     Some(cmd)

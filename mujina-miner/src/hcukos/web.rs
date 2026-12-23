@@ -181,6 +181,7 @@ async fn put_sched(Path(kind): Path<String>, Json(t): Json<sched::Timetable>) ->
 async fn get_lcd() -> Json<Value> {
     Json(json!({"ok": true, "lcd": store::load_lcd(), "themes": store::LCD_THEMES, "pages": store::LCD_PAGES,
         "custom_logo": store::path(store::LOGO_RAW).exists(),
+        "timezones": sched::TIMEZONES,
         "backlight_note": "GPIO25 backlight is on/off; brightness below 100% is applied by dimming pixel values, 0% turns the backlight off"}))
 }
 

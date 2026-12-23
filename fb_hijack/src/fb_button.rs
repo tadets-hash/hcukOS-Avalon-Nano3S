@@ -31,6 +31,29 @@ const CONTROL_FILE: &str = "/tmp/mujina_control";
 const LIVE_FILE: &str = "/tmp/nano3s_live.txt";
 const BUTTON_CONF: &str = "/data/userconfig/hcukos-button.json";
 const LEVEL_FILE: &str = "/tmp/hcukos_level";
+const DARK_FILE: &str = "/tmp/hcukos_lcd_dark";
+const WAKE_FILE: &str = "/tmp/hcukos_lcd_wake";
+
+/// LCD is dark (screen timeout, Quiet Hours "off", brightness 0 or LCD
+/// schedule sleep): nano3s_ui publishes "1" to /tmp/hcukos_lcd_dark.
+fn lcd_is_dark() -> bool {
+    fs::read_to_string(DARK_FILE).map(|s| s.trim() == "1").unwrap_or(false)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PressAction { Next, Long, Wake }
+
+/// Decide what a finished gesture does. A press that began while the LCD
+/// was dark only wakes it (30 s) and never changes page or level.
+fn decide(started_dark: bool, long: bool) -> PressAction {
+    if started_dark { PressAction::Wake } else if long { PressAction::Long } else { PressAction::Next }
+}
+
+fn wake_lcd() {
+    let n = fs::read_to_string(WAKE_FILE).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+    let _ = fs::write(WAKE_FILE, format!("{}\n", n + 1));
+    eprintln!("fb_button: LCD was dark -> wake for 30 s (no page/level change)");
+}
 const EV_KEY: u16 = 0x01;
 const EV_SND: u16 = 0x12;
 const EV_SYN: u16 = 0x00;
@@ -168,7 +191,7 @@ fn do_long(beeper: &mut File, conf: &ButtonConf) {
 }
 
 #[derive(Default)]
-struct Press { down_at: Option<Instant>, long_fired: bool, last_release: Option<Instant> }
+struct Press { down_at: Option<Instant>, long_fired: bool, last_release: Option<Instant>, started_dark: bool }
 
 fn main() {
     let mut button = OpenOptions::new().read(true).open(BUTTON_DEV)
@@ -198,7 +221,7 @@ fn main() {
             if let Some(t) = st.down_at {
                 if !st.long_fired && t.elapsed().as_millis() as u64 >= conf.long_ms {
                     st.long_fired = true;
-                    do_long(&mut beeper, &conf);
+                    if decide(st.started_dark, true) == PressAction::Long { do_long(&mut beeper, &conf); }
                 }
             }
             continue;
@@ -215,6 +238,12 @@ fn main() {
                 }
                 st.down_at = Some(Instant::now());
                 st.long_fired = false;
+                st.started_dark = lcd_is_dark();
+                if st.started_dark {
+                    // wake right away on key-down; the release/threshold do nothing else
+                    wake_lcd();
+                    st.long_fired = true;
+                }
             }
             0 => {
                 // key-up: short press acts on release
@@ -234,5 +263,29 @@ fn main() {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dark_screen_press_only_wakes() {
+        assert_eq!(decide(true, false), PressAction::Wake);
+        assert_eq!(decide(true, true), PressAction::Wake);
+    }
+
+    #[test]
+    fn lit_screen_press_behaves_normally() {
+        assert_eq!(decide(false, false), PressAction::Next);
+        assert_eq!(decide(false, true), PressAction::Long);
+    }
+
+    #[test]
+    fn next_level_cycles_l_m_h() {
+        assert_eq!(next_level('L'), ("medium", 'M'));
+        assert_eq!(next_level('M'), ("high", 'H'));
+        assert_eq!(next_level('H'), ("low", 'L'));
     }
 }

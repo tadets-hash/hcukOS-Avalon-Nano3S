@@ -43,6 +43,8 @@ const FIRMWARE_HTML: &str = include_str!("../../assets/firmware.html");
 /// every `/dashboard` load, where inlining a static asset that never
 /// changes buys nothing.
 const LOGO_SVG: &str = include_str!("../../assets/mujina-head-mark.svg");
+/// hcukOS: HashChaserUK logo used as the brandmark on the legacy pages.
+const HC_LOGO_PNG: &[u8] = include_bytes!("../../assets/hc-logo.png");
 
 /// Adds the optional API token to the pages' writes (see `require_token`).
 const AUTH_JS: &str = include_str!("../../assets/auth.js");
@@ -99,6 +101,7 @@ pub fn routes() -> Router<SharedState> {
         .route("/firmware", routing::get(serve_firmware_page))
         .route("/nano3s-detail", routing::get(serve_nano3s_detail))
         .route("/mujina-head-mark.svg", routing::get(serve_logo_svg))
+        .route("/hc-logo.png", routing::get(serve_hc_logo))
         .route("/auth.js", routing::get(serve_auth_js))
         .route("/doom/launch", routing::post(launch_doom))
 }
@@ -120,14 +123,19 @@ pub(crate) async fn serve_page() -> impl IntoResponse {
     )
 }
 
-async fn serve_logo_svg() -> impl IntoResponse {
+async fn serve_hc_logo() -> impl IntoResponse {
     (
         [
-            (axum::http::header::CONTENT_TYPE, "image/svg+xml"),
+            (axum::http::header::CONTENT_TYPE, "image/png"),
             (axum::http::header::CACHE_CONTROL, "public, max-age=86400"),
         ],
-        LOGO_SVG,
+        HC_LOGO_PNG,
     )
+}
+
+async fn serve_logo_svg() -> impl IntoResponse {
+    // hcukOS: the upstream head-mark is no longer served; point to the hcukOS logo.
+    axum::response::Redirect::permanent("/hc-logo.png")
 }
 
 /// Dashboard easter egg: five clicks on the header logo launches

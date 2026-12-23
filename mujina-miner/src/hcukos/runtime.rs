@@ -172,7 +172,8 @@ pub fn telemetry_snapshot() -> Option<MinerTelemetry> {
 
 /// Write the LCD/status file consumed by nano3s_ui.
 pub fn write_status_file() {
-    let live = kv("/tmp/nano3s_live.txt");
+        let live = kv("/tmp/nano3s_live.txt");
+        let fan_kv = kv("/tmp/fan_status");
     let (body, _pools) = {
         let s = lock();
         let t = s.telemetry.as_ref().map(|r| r.borrow().clone()).unwrap_or_default();
@@ -247,7 +248,8 @@ pub fn write_status_file() {
         put("tz", tz);
         put("uptime", t.uptime_secs.to_string());
         // LCD settings (also persisted in /data/userconfig/hcukos-lcd.json)
-        put("lcd_theme", lcd.theme.clone());
+        let theme = if lcd.follow_web_theme { store::lcd_theme_for_web(&lcd.web_theme).to_string() } else { lcd.theme.clone() };
+        put("lcd_theme", theme);
         put("lcd_rotation", lcd.rotation.to_string());
         put("lcd_dwell", lcd.dwell_sec.to_string());
         put("lcd_carousel", if lcd.carousel { "1" } else { "0" }.into());
@@ -257,6 +259,17 @@ pub fn write_status_file() {
         put("lcd_show_logo", if lcd.show_logo { "1" } else { "0" }.into());
         put("lcd_mode_badge", if lcd.show_mode_badge { "1" } else { "0" }.into());
         put("btn_chirp", if btn.chirp { "1" } else { "0" }.into());
+        put("lcd_clock24", if lcd.clock_24h { "1" } else { "0" }.into());
+        put("lcd_dots", if lcd.show_dots { "1" } else { "0" }.into());
+        put("lcd_timeout_min", lcd.timeout_min.to_string());
+        let quiet = store::quiet_active(&lcd, utc);
+        put("lcd_quiet", if quiet { "1" } else { "0" }.into());
+        put("lcd_quiet_mode", lcd.quiet_mode.clone());
+        put("lcd_wake_block", if lcd.wake_on_block { "1" } else { "0" }.into());
+        put("lcd_wake_best", if lcd.wake_on_best { "1" } else { "0" }.into());
+        let fault = fault_tick(&live, paused, t.uptime_secs);
+        put("fault", fault.into());
+        put("fan_rpm", get(&fan_kv, "rpm").to_string());
         (b, ())
     };
     let tmp = format!("{STATUS_FILE}.tmp");
@@ -464,4 +477,49 @@ pub fn step() {
     if let Some((tx, entries)) = reload {
         let _ = tx.try_send(entries);
     }
+}
+
+/// Debounced fault classification state (fan stopped / zero hashrate timers).
+static FAULT_TIMERS: Mutex<(Option<Instant>, Option<Instant>)> = Mutex::new((None, None));
+
+fn fault_tick(live: &[(String, String)], paused: bool, uptime_secs: u64) -> &'static str {
+    use super::level::{classify_fault, FaultInputs};
+    if live.is_empty() {
+        return "";
+    }
+    let fan = kv("/tmp/fan_status");
+    let num = |v: &str| v.trim().parse::<f64>().ok();
+    let inp = FaultInputs {
+        have_live: true,
+        uptime_secs,
+        paused,
+        temp_max: num(get(live, "temp_max")),
+        fan_rpm: num(get(&fan, "rpm")).map(|v| v as i64),
+        fan_duty: num(get(&fan, "duty")).map(|v| v as i64),
+        voltage_mv: num(get(live, "voltage_mv")).map(|v| v as i64),
+        ipc_connected: match get(live, "ipc_connected") {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        },
+        asics_total: num(get(live, "asics_total")).map(|v| v as i64),
+        hashrate_ghs: num(get(live, "hashrate_ghs")),
+    };
+    let now = Instant::now();
+    let mut t = FAULT_TIMERS.lock().unwrap_or_else(|e| e.into_inner());
+    let fan_stopped = inp.fan_rpm == Some(0) && !paused;
+    if fan_stopped {
+        t.0.get_or_insert(now);
+    } else {
+        t.0 = None;
+    }
+    let zero = inp.hashrate_ghs == Some(0.0) && !paused;
+    if zero {
+        t.1.get_or_insert(now);
+    } else {
+        t.1 = None;
+    }
+    let fan_secs = t.0.map(|x| now.duration_since(x).as_secs()).unwrap_or(0);
+    let zero_secs = t.1.map(|x| now.duration_since(x).as_secs()).unwrap_or(0);
+    classify_fault(&inp, fan_secs, zero_secs)
 }
