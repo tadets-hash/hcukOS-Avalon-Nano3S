@@ -34,7 +34,7 @@ impl Default for PoolConfig {
             url: String::new(),
             username: String::new(),
             password: String::new(),
-            user_agent: "mujina-miner/0.1.0-alpha".to_string(),
+            user_agent: "hcukOS/0.1.0-beta.2 (Avalon Nano 3S)".to_string(),
         }
     }
 }

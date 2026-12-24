@@ -12,7 +12,7 @@ use super::{runtime, sched, store};
 
 pub const DEFAULT_PORT: u16 = 4028;
 const SETTINGS_FILE: &str = "hcukos-cgminer.json";
-const AM_VER: &str = "hcukOS-nano3s-0.1.0-beta.1";
+const AM_VER: &str = "hcukOS-nano3s-0.1.0-beta.2";
 const API_VER: &str = "3.7";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

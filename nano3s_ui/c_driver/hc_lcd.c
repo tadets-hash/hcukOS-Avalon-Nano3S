@@ -532,7 +532,7 @@ static void page_splash(void) {
     lv_obj_set_style_border_width(p, 1, 0);
     lv_obj_t *pl = center(176, pill, &hc_font_raj12, T.gold);
     lv_obj_set_style_text_letter_space(pl, 1, 0);
-    center(196, "hcukOS v0.1.0-beta.1", &hc_font_raj11, T.muted);
+    center(196, "hcukOS v0.1.0-beta.2", &hc_font_raj11, T.muted);
 }
 
 static void chip(int x, int y, int w, int h, uint32_t border) {
@@ -849,7 +849,7 @@ static void page_network(int idx) {
         char g[48];
         snprintf(g, sizeof g, "%s TH/s \xC2\xB7 SHARES %s/%s", S.ths, S.acc, S.rej);
         center(170, g, &hc_font_raj12, T.muted);
-        center(187, "hcukOS v0.1.0-beta.1", &hc_font_raj11, T.muted);
+        center(187, "hcukOS v0.1.0-beta.2", &hc_font_raj11, T.muted);
     }
     draw_dots(207, idx);
 }
@@ -1121,6 +1121,10 @@ void hc_lcd_run(void (*wifi_setup_frame)(uint32_t)) {
     int cur = -1;              /* index in pages */
     uint32_t page_since = boot;
     char last_btn[64] = "";
+    /* beta.2: detect a repeated identical page request (e.g. a 2nd "hc-next")
+     * by the page file's modification time, so every press is honoured. */
+    struct timespec last_btn_mt = {0, 0};
+    int last_btn_mt_valid = 0;
     int splash_done = 0;
     char alert_dismissed[16] = "";
     uint32_t alert_since = 0;
@@ -1146,7 +1150,18 @@ void hc_lcd_run(void (*wifi_setup_frame)(uint32_t)) {
 
         char pg[64] = "";
         read_small(PAGE_FILE, pg, sizeof pg);
-        if (strcmp(pg, last_btn) != 0 && last_btn[0]) last_activity = now;
+        int btn_rewritten = 0;
+        {
+            struct stat pst;
+            if (stat(PAGE_FILE, &pst) == 0) {
+                if (last_btn_mt_valid && pg[0] &&
+                    (pst.st_mtim.tv_sec != last_btn_mt.tv_sec || pst.st_mtim.tv_nsec != last_btn_mt.tv_nsec))
+                    btn_rewritten = 1;
+                last_btn_mt = pst.st_mtim;
+                last_btn_mt_valid = 1;
+            }
+        }
+        if ((strcmp(pg, last_btn) != 0 || btn_rewritten) && last_btn[0]) last_activity = now;
         /* dark-screen wake request from fb_button (press while LCD dark) */
         {
             char wc[24] = "";
@@ -1159,11 +1174,15 @@ void hc_lcd_run(void (*wifi_setup_frame)(uint32_t)) {
                 wake_seen = wv;
             }
         }
-        if (strcmp(pg, last_btn) != 0) {
-            /* button / web changed the page file */
+        if (pg[0] && (strcmp(pg, last_btn) != 0 || btn_rewritten)) {
+            /* button / web changed (or rewrote) the page file */
             const char *c = canon_page(pg);
             if (!strcmp(pg, "hc-next")) {
-                if (S.alert[0] && strcmp(S.alert, alert_dismissed)) {
+                const char *flt = current_fault();
+                if (flt[0] && splash_done && !fault_ack) {
+                    /* beta.2: a short press first dismisses a fault screen */
+                    fault_ack = 1;
+                } else if (S.alert[0] && strcmp(S.alert, alert_dismissed)) {
                     /* a short press first dismisses a best-share / block alert */
                     fault_ack = 1;
                     cp(alert_dismissed, sizeof alert_dismissed, S.alert);

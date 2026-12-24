@@ -64,8 +64,9 @@ pub struct Slot {
     pub name: String,
     #[serde(default = "yes")]
     pub enabled: bool,
-    /// Configured percentage of hash time.
-    #[serde(default)]
+    /// Configured percentage of hash time. Accepts integers or (legacy web UI)
+    /// decimal numbers such as 33.33, which are rounded to the nearest integer.
+    #[serde(default, deserialize_with = "de_weight")]
     pub weight: u16,
     /// Manual coin ticker or "Auto".
     #[serde(default = "auto")]
@@ -81,6 +82,34 @@ fn yes() -> bool {
 }
 fn auto() -> String {
     "Auto".into()
+}
+
+/// hcukOS beta.2: pool weights may arrive as JSON integers or floats (the
+/// beta.1 web UI sent 2-decimal values, which `u16` rejected with HTTP 422).
+fn de_weight<'de, D>(d: D) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct W;
+    impl serde::de::Visitor<'_> for W {
+        type Value = u16;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a pool share percentage (integer or decimal)")
+        }
+        fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<u16, E> {
+            u16::try_from(v).map_err(|_| E::custom("pool share out of range"))
+        }
+        fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<u16, E> {
+            u16::try_from(v).map_err(|_| E::custom("pool share out of range"))
+        }
+        fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<u16, E> {
+            if !v.is_finite() || v < 0.0 || v > f64::from(u16::MAX) {
+                return Err(E::custom("pool share out of range"));
+            }
+            Ok(v.round() as u16)
+        }
+    }
+    d.deserialize_any(W)
 }
 
 impl Default for Slot {
@@ -755,5 +784,19 @@ mod tests {
         assert!(s.slots[0].backup_usable());
         assert_eq!(s.slots[0].backup.ep.url, "stratum+tcp://c:1");
         assert!(!s.slots[1].backup_usable());
+    }
+
+    #[test]
+    fn weights_accept_integers_and_decimals() {
+        // beta.2: the beta.1 web UI sent 2-decimal weights (HTTP 422 before).
+        let j = r#"{"slots":[{"weight":33.33,"url":"stratum+tcp://a:1"},{"weight":33.33,"url":"stratum+tcp://b:1"},{"weight":33.34,"url":"stratum+tcp://c:1"},{"weight":0}]}"#;
+        let set: PoolSet = serde_json::from_str(j).unwrap();
+        assert_eq!(set.slots.iter().map(|s| s.weight).collect::<Vec<_>>(), vec![33, 33, 33, 0]);
+        let j = r#"{"slots":[{"weight":70},{"weight":30},{"weight":"x"}]}"#;
+        assert!(serde_json::from_str::<PoolSet>(j).is_err());
+        let j = r#"{"slots":[{"weight":-1}]}"#;
+        assert!(serde_json::from_str::<PoolSet>(j).is_err());
+        let set: PoolSet = serde_json::from_str(r#"{"slots":[{"weight":70},{"weight":30}]}"#).unwrap();
+        assert_eq!((set.slots[0].weight, set.slots[1].weight), (70, 30));
     }
 }

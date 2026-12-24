@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{cgminer, pools::PoolSet, runtime, sched, stats, store};
 
-pub const VERSION: &str = "0.1.0-beta.1";
+pub const VERSION: &str = "0.1.0-beta.2";
 const INDEX_HTML: &str = include_str!("../../assets/hcukos.html");
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -81,6 +81,14 @@ async fn status() -> Json<Value> {
     let ghs: f64 = kv(&live, "hashrate_ghs").parse().unwrap_or(0.0);
     let ths = if ghs > 0.0 { ghs / 1000.0 } else { tel.hashrate as f64 / 1e12 };
     let mode = kv(&live, "autotune_mode").to_string();
+    // beta.2: manual tuning (web Hardware level / button L/M/H) leaves
+    // autotune_mode empty; derive L/M/H from pll0 like runtime.rs does.
+    let mut mode_letter = sched::mode_letter(&mode);
+    if mode_letter == "-"
+        && let Ok(f) = kv(&live, "pll0").parse::<u32>()
+    {
+        mode_letter = if f == 0 { "-" } else if f <= 280 { "L" } else if f <= 405 { "M" } else { "H" };
+    }
     let slot_status = s.engine.status(now);
     let slots: Vec<Value> = slot_status
         .iter()
@@ -107,7 +115,7 @@ async fn status() -> Json<Value> {
         "fan_rpm": kv(&fan, "rpm").parse::<u64>().ok(),
         "fan_duty": kv(&fan, "duty").parse::<u64>().ok(),
         "mode": mode,
-        "mode_letter": sched::mode_letter(&mode),
+        "mode_letter": mode_letter,
         "paused": kv(&live, "paused") == "1" || tel.paused,
         "accepted": accepted,
         "rejected": rejected,

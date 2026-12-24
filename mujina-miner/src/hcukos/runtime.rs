@@ -28,6 +28,9 @@ pub struct Shared {
     pub last_applied: Vec<PoolEntry>,
     pub paused_by_schedule: bool,
     pub lcd_sleep_by_schedule: bool,
+    /// beta.2: brightness (1..100) requested by the active LCD schedule entry
+    /// (e.g. "Dim"); None = use the saved LCD brightness.
+    pub lcd_sched_brightness: Option<u8>,
     pub net_difficulty: Option<f64>,
     pub block_height: Option<u64>,
     pub profile_name: String,
@@ -56,6 +59,7 @@ pub fn shared() -> Arc<Mutex<Shared>> {
                 last_applied: Vec::new(),
                 paused_by_schedule: false,
                 lcd_sleep_by_schedule: false,
+                lcd_sched_brightness: None,
                 net_difficulty: None,
                 block_height: None,
                 profile_name: "Base".into(),
@@ -254,7 +258,12 @@ pub fn write_status_file() {
         put("lcd_dwell", lcd.dwell_sec.to_string());
         put("lcd_carousel", if lcd.carousel { "1" } else { "0" }.into());
         put("lcd_pages", lcd.pages.join(","));
-        let bright = if s.lcd_sleep_by_schedule { 0 } else { lcd.brightness };
+        // beta.2: an active LCD schedule entry's brightness (e.g. Dim = 20) applies.
+        let bright = if s.lcd_sleep_by_schedule {
+            0
+        } else {
+            s.lcd_sched_brightness.map(|b| b.min(100)).unwrap_or(lcd.brightness)
+        };
         put("lcd_brightness", bright.to_string());
         put("lcd_show_logo", if lcd.show_logo { "1" } else { "0" }.into());
         put("lcd_mode_badge", if lcd.show_mode_badge { "1" } else { "0" }.into());
@@ -308,8 +317,18 @@ fn apply_power(action: Option<&serde_json::Value>, s: &mut Shared) {
                     write_control("resume");
                     s.paused_by_schedule = false;
                 }
-                if let Some(p) = sched::mode_profile(mode) {
-                    write_control(&format!("auto_tune:{p}"));
+                // beta.2: "Hardware Low/Med/High" select the calibrated manual
+                // hardware levels (same as the web level buttons / long press);
+                // Quiet/Efficient/Balanced/MaxHash stay AutoTune profiles.
+                match mode {
+                    "low" | "l" => write_control("hc_level:low"),
+                    "medium" | "m" => write_control("hc_level:medium"),
+                    "high" | "h" => write_control("hc_level:high"),
+                    _ => {
+                        if let Some(p) = sched::mode_profile(mode) {
+                            write_control(&format!("auto_tune:{p}"));
+                        }
+                    }
                 }
             }
         }
@@ -328,7 +347,10 @@ fn apply_led(action: Option<&serde_json::Value>) {
         let (effect, bright) = match action {
             Some(a) => (
                 a.get("effect").and_then(|v| v.as_str()).unwrap_or("auto").to_string(),
-                a.get("brightness").and_then(|v| v.as_u64()).map(|b| b.min(100) as u8),
+                // beta.2: schedule brightness is 0..100 %, the LED driver takes 0..255.
+                a.get("brightness")
+                    .and_then(|v| v.as_u64())
+                    .map(|b| ((b.min(100) * 255 + 50) / 100) as u8),
             ),
             None => ("auto".to_string(), None),
         };
@@ -450,6 +472,12 @@ pub fn step() {
                 }
                 2 => apply_led(action.as_ref()),
                 _ => {
+                    s.lcd_sched_brightness = action
+                        .as_ref()
+                        .and_then(|a| a.get("brightness"))
+                        .and_then(|v| v.as_u64())
+                        .filter(|&b| b > 0)
+                        .map(|b| b.min(100) as u8);
                     s.lcd_sleep_by_schedule = action
                         .as_ref()
                         .map(|a| {
@@ -457,10 +485,12 @@ pub fn step() {
                                 || a.get("brightness").and_then(|v| v.as_u64()) == Some(0)
                         })
                         .unwrap_or(false);
-                    if let Some(page) = action.as_ref().and_then(|a| a.get("page")).and_then(|v| v.as_str())
-                        && store::LCD_PAGES.contains(&page)
-                    {
-                        let _ = std::fs::write(PAGE_REQUEST_FILE, format!("{page}\n"));
+                    if let Some(page) = action.as_ref().and_then(|a| a.get("page")).and_then(|v| v.as_str()) {
+                        // beta.2: accept "clock" and the legacy beta.1 "hc-clock" form.
+                        let page = page.strip_prefix("hc-").unwrap_or(page);
+                        if store::LCD_PAGES.contains(&page) {
+                            let _ = std::fs::write(PAGE_REQUEST_FILE, format!("{page}\n"));
+                        }
                     }
                 }
             }
