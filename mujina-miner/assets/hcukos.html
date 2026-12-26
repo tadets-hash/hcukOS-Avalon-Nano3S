@@ -297,9 +297,12 @@ function show(id){cur=id;ls.set("tab",id);$$("#nav button").forEach(b=>b.classLi
  const f=LOADERS[id];if(f)f().catch(e=>toast(e.message,true))}
 
 /* ---------- status polling ---------- */
-async function poll(){try{ST=await api("/api/v0/hcukos/status");$("#hpConn").className="hc-status hc-status-"+(ST.paused?"idle":"online");$("#hpConn").textContent=ST.paused?"Paused":"Online";
- $("#hpMode").textContent="Mode "+(ST.mode_letter||"–")+" · "+modeName(ST.mode)+(ST.paused?" (paused)":"");updateTabTitle(ST);recordTelemetry(ST);if(cur==="dash")renderDash();if(cur==="best")renderBestLive();if(cur==="power")renderPowerLive();if(cur==="alerts")renderAlertsLive();}
- catch(e){$("#hpConn").className="hc-status hc-status-offline";$("#hpConn").textContent="Offline"}}
+async function poll(){let st;try{st=await api("/api/v0/hcukos/status")}
+ catch(e){$("#hpConn").className="hc-status hc-status-offline";$("#hpConn").textContent="Offline";return}
+ ST=st;$("#hpConn").className="hc-status hc-status-"+(ST.paused?"idle":"online");$("#hpConn").textContent=ST.paused?"Paused":"Online";
+ $("#hpMode").textContent="Mode "+(ST.mode_letter||"–")+" · "+modeName(ST.mode)+(ST.paused?" (paused)":"");
+ try{updateTabTitle(ST);recordTelemetry(ST);if(cur==="dash")renderDash();if(cur==="best")renderBestLive();if(cur==="power")renderPowerLive();if(cur==="alerts")renderAlertsLive();}
+ catch(e){toast(e.message,true)}}
 
 /* ---------- Dashboard ---------- */
 function splitBar(slots,key){return '<div class="splitbar">'+slots.map((s,i)=>'<div title="P'+(i+1)+'" style="width:'+(+s[key]||0)+'%;background:'+PC[i]+'"></div>').join("")+'</div>'}
@@ -359,10 +362,10 @@ function renderDash(){if(!ST)return;const s=ST, sl=s.slots||[], b=s.best||{}, de
    '<div class="bar-row"><div class="bar-hdr"><span>Fan Speed</span><b>'+(s.fan_duty!=null?s.fan_duty+"%":"–")+(s.fan_rpm!=null?" · "+s.fan_rpm+" RPM":"")+'</b></div><div class="bar-trk"><div class="bar-fill" style="width:'+fPct+'%;background:var(--blue)"></div></div></div>'+
    '<div class="bar-row"><div class="bar-hdr"><span>Power Draw</span><b>'+(s.power_w!=null?(+s.power_w).toFixed(1)+" W":"–")+'</b></div><div class="bar-trk"><div class="bar-fill" style="width:'+pPct+'%;background:var(--teal)"></div></div></div>'+
    '<div class="chip-grid">'+(chips||'<span class="small muted">Per-chip temperatures populate when ASIC telemetry reports</span>')+'</div></div></div>';
- $("#graphSeg button").forEach(btn=>btn.onclick=()=>{GRAPH_MODE=btn.dataset.g;ls.set("graphMode",GRAPH_MODE);renderDash()});
+ $$("#graphSeg button").forEach(btn=>btn.onclick=()=>{GRAPH_MODE=btn.dataset.g;ls.set("graphMode",GRAPH_MODE);renderDash()});
  if($("#span24")) $("#span24").onclick=()=>{CLOCK_SPAN="24h";ls.set("clockSpan","24h");renderDash()};
  if($("#span7d")) $("#span7d").onclick=()=>{CLOCK_SPAN="7d";ls.set("clockSpan","7d");renderDash()};
- $("#btTabs button").forEach(btn=>btn.onclick=()=>{BT_TAB=+btn.dataset.bt;renderDash()});
+ $$("#btTabs button").forEach(btn=>btn.onclick=()=>{BT_TAB=+btn.dataset.bt;renderDash()});
  drawHashGraph();drawEcg();
 }
 function drawHashGraph(){
@@ -537,7 +540,7 @@ function renderBest(b){$("#tab-best").innerHTML='<h2>Best Shares &amp; Blocks Fo
  $$(".b-st",root).forEach(x=>x.onchange=async()=>{try{await put("/api/v0/hcukos/blocks/"+encodeURIComponent(x.dataset.id),{status:x.value});toast("Status updated")}catch(e){toast(e.message,true)}});
  $$(".b-h",root).forEach(x=>x.onchange=async()=>{try{await put("/api/v0/hcukos/blocks/"+encodeURIComponent(x.dataset.id),{height:+x.value})}catch(e){toast(e.message,true)}});
  $$(".b-chk",root).forEach(x=>x.onclick=async()=>{try{const r=await post("/api/v0/hcukos/blocks/"+encodeURIComponent(x.dataset.id)+"/check");toast("Mempool: "+r.result);loadBest()}catch(e){toast(e.message,true)}});
- $(".b-del",root).forEach(x=>x.onclick=async()=>{if(confirm("Delete this block record?")){await del("/api/v0/hcukos/blocks/"+encodeURIComponent(x.dataset.id));toast("Block deleted");loadBest()}});
+ $$(".b-del",root).forEach(x=>x.onclick=async()=>{if(confirm("Delete this block record?")){await del("/api/v0/hcukos/blocks/"+encodeURIComponent(x.dataset.id));toast("Block deleted");loadBest()}});
  $("#nbAdd").onclick=async()=>{try{await post("/api/v0/hcukos/blocks",{id:"",hash:$("#nbHash").value.trim(),height:$("#nbHeight").value?+$("#nbHeight").value:null,coin:$("#nbCoin").value,status:"pending",pool:"",difficulty:0,note:"",mempool:""});loadBest()}catch(e){toast(e.message,true)}}}
 
 /* ---------- Power & tuning ---------- */
