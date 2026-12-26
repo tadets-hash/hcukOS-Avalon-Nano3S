@@ -17,6 +17,8 @@ struct Inner {
     session_best: f64,
     all_time_best: f64,
     top: Vec<ShareRecord>,
+    history: Vec<ShareRecord>,
+    first_seen_unix: u64,
     session_started: u64,
     last_block_diff: Option<f64>,
     blocks_session: u32,
@@ -34,11 +36,18 @@ fn now() -> u64 {
 fn with<R>(f: impl FnOnce(&mut Inner) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if g.is_none() {
-        let mut inner = Inner { session_started: now(), ..Default::default() };
+        let n = now();
+        let mut inner = Inner { session_started: n, first_seen_unix: n, ..Default::default() };
         if let Some(v) = super::store::read_json::<serde_json::Value>(BEST_FILE) {
             inner.all_time_best = v.get("all_time_best").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            if let Some(fs) = v.get("first_seen_unix").and_then(|x| x.as_u64()).filter(|&x| x > 0) {
+                inner.first_seen_unix = fs;
+            }
             if let Some(t) = v.get("top").and_then(|x| x.as_array()) {
                 inner.top = t.iter().filter_map(|x| serde_json::from_value(x.clone()).ok()).collect();
+            }
+            if let Some(h) = v.get("history").and_then(|x| x.as_array()) {
+                inner.history = h.iter().filter_map(|x| serde_json::from_value(x.clone()).ok()).collect();
             }
         }
         *g = Some(inner);
@@ -92,13 +101,27 @@ pub fn record_share(diff: f64, accepted: bool, pool: &str, coin: &str, network_d
             });
             let _ = super::store::save_blocks(&blocks);
         }
+        if s.first_seen_unix == 0 {
+            s.first_seen_unix = t;
+        }
+        let rec = ShareRecord { difficulty: diff, time: t, pool: pool.into(), coin: coin.into() };
+        // Keep a compact rolling history of notable shares (per-day/window bests)
+        let cutoff = t.saturating_sub(366 * 86_400);
+        s.history.retain(|r| r.time >= cutoff);
+        if s.history.last().map(|r| t.saturating_sub(r.time) >= 3600 || diff > r.difficulty).unwrap_or(true) {
+            s.history.push(rec.clone());
+            if s.history.len() > 500 {
+                let excess = s.history.len() - 500;
+                s.history.drain(0..excess);
+            }
+        }
         if s.top.last().map(|r| diff > r.difficulty).unwrap_or(true) || s.top.len() < 10 {
-            s.top.push(ShareRecord { difficulty: diff, time: t, pool: pool.into(), coin: coin.into() });
+            s.top.push(rec);
             s.top.sort_by(|a, b| b.difficulty.partial_cmp(&a.difficulty).unwrap_or(std::cmp::Ordering::Equal));
             s.top.truncate(10);
-            persist = Some(serde_json::json!({"all_time_best": s.all_time_best, "top": s.top}));
+            persist = Some(serde_json::json!({"all_time_best": s.all_time_best, "first_seen_unix": s.first_seen_unix, "top": s.top, "history": s.history}));
         } else if new_best {
-            persist = Some(serde_json::json!({"all_time_best": s.all_time_best, "top": s.top}));
+            persist = Some(serde_json::json!({"all_time_best": s.all_time_best, "first_seen_unix": s.first_seen_unix, "top": s.top, "history": s.history}));
         }
     });
     if let Some(p) = persist {
@@ -114,21 +137,52 @@ pub fn reset_session() {
     });
 }
 
+pub fn clear_alert() {
+    with(|s| {
+        s.alert_until = 0;
+        s.alert_kind.clear();
+    });
+}
+
 pub fn reset_all_time() {
+    let n = now();
     with(|s| {
         s.all_time_best = 0.0;
         s.session_best = 0.0;
         s.top.clear();
+        s.history.clear();
+        s.first_seen_unix = n;
     });
-    let _ = super::store::write_json(BEST_FILE, &serde_json::json!({"all_time_best": 0.0, "top": []}));
+    let _ = super::store::write_json(BEST_FILE, &serde_json::json!({"all_time_best": 0.0, "first_seen_unix": n, "top": [], "history": []}));
 }
 
 pub fn snapshot() -> serde_json::Value {
     with(|s| {
         let t = now();
+        let best_in = |days: u64| -> f64 {
+            let cut = t.saturating_sub(days * 86_400);
+            s.history
+                .iter()
+                .chain(s.top.iter())
+                .filter(|r| r.time >= cut)
+                .map(|r| r.difficulty)
+                .fold(0.0_f64, f64::max)
+                .max(if days >= 1 { s.session_best } else { 0.0 })
+        };
         serde_json::json!({
             "session_best": s.session_best,
             "all_time_best": s.all_time_best,
+            "first_seen_unix": s.first_seen_unix,
+            "windows": {
+                "1d": best_in(1),
+                "7d": best_in(7),
+                "30d": best_in(30),
+                "60d": best_in(60),
+                "90d": best_in(90),
+                "120d": best_in(120),
+                "180d": best_in(180),
+                "365d": best_in(365),
+            },
             "top": s.top,
             "session_started": s.session_started,
             "blocks_session": s.blocks_session,

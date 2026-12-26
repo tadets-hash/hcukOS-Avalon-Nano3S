@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 
 use super::{cgminer, pools::PoolSet, runtime, sched, stats, store};
 
-pub const VERSION: &str = "0.1.0-beta.2";
+pub const VERSION: &str = "0.1.0-beta.3";
+const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/tadets-hash/hcukOS-Avalon-Nano3S/releases";
+const GITHUB_DOWNLOAD_PREFIX: &str = "https://github.com/tadets-hash/hcukOS-Avalon-Nano3S/releases/download/";
 const INDEX_HTML: &str = include_str!("../../assets/hcukos.html");
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -42,6 +44,10 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/api/v0/hcukos/blocks/{id}", put(put_block).delete(delete_block))
         .route("/api/v0/hcukos/blocks/{id}/check", post(check_block))
         .route("/api/v0/hcukos/backup", get(export_backup).put(import_backup))
+        .route("/api/v0/hcukos/device", get(get_device).put(put_device))
+        .route("/api/v0/hcukos/ota/github/releases", get(github_releases))
+        .route("/api/v0/hcukos/ota/github/install", post(github_install))
+        .route("/api/v0/hcukos/ota/github/status", get(github_status))
         .route("/api/v0/hcukos/control", post(control))
         .route("/hcukos", get(index))
         .route("/mujina", get(mujina_page))
@@ -90,23 +96,43 @@ async fn status() -> Json<Value> {
         mode_letter = if f == 0 { "-" } else if f <= 280 { "L" } else if f <= 405 { "M" } else { "H" };
     }
     let slot_status = s.engine.status(now);
+    let find_src = |u: &str| tel.sources.iter().find(|src| src.url.as_deref() == Some(u));
     let slots: Vec<Value> = slot_status
         .iter()
         .enumerate()
         .map(|(i, x)| {
             let slot = &s.engine.cfg.slots[i];
+            let active_ep = if x.on_backup && slot.backup_usable() { &slot.backup.ep } else { &slot.primary };
+            let src = find_src(&active_ep.url);
             json!({
                 "index": i, "name": slot.name, "state": x.state, "on_backup": x.on_backup,
                 "live_share": x.live_share, "configured_share": x.configured_share, "coin": x.coin,
                 "recheck_in_secs": x.recheck_in_secs,
+                "url": active_ep.url, "user": active_ep.user,
+                "primary_url": slot.primary.url, "primary_user": slot.primary.user,
+                "backup_url": slot.backup.ep.url, "backup_user": slot.backup.ep.user,
+                "connected": src.map(|m| m.connected).unwrap_or(false),
+                "accepted": src.map(|m| m.accepted).unwrap_or(0),
+                "rejected": src.map(|m| m.rejected).unwrap_or(0),
             })
         })
         .collect();
+    let dev = store::load_device();
+    let sys_host = runtime::hostname();
+    let dev_name = if dev.device_name.trim().is_empty() {
+        if sys_host.is_empty() { "Avalon Nano 3S".to_string() } else { sys_host.clone() }
+    } else {
+        dev.device_name.trim().to_string()
+    };
     let nd = s.net_difficulty;
     let sources: Vec<Value> = tel.sources.iter().map(|x| json!({"name": x.name, "url": x.url, "connected": x.connected, "weight": x.weight, "accepted": x.accepted, "rejected": x.rejected})).collect();
     Json(json!({
         "ok": true,
         "version": VERSION,
+        "device_name": dev_name,
+        "hostname": sys_host,
+        "ip": runtime::ip_address(),
+        "device": dev,
         "hashrate_ths": ths,
         "power_w": kv(&live, "power_w").parse::<f64>().ok(),
         "temp_avg": kv(&live, "temp_avg").parse::<f64>().ok(),
@@ -205,6 +231,9 @@ async fn post_page(Json(v): Json<Value>) -> ApiResult {
     let ok = ["hc-next", "hc-dismiss", "hc-splash", "hc-stats", "hc-mode", "hc-pools", "hc-best", "hc-network", "hc-clock", "hc-chips"].contains(&p);
     if !ok {
         return Err(bad("unknown page"));
+    }
+    if p == "hc-dismiss" {
+        stats::clear_alert();
     }
     std::fs::write("/tmp/fb_page", format!("{p}\n")).map_err(oops)?;
     Ok(Json(json!({"ok": true})))
@@ -438,5 +467,208 @@ async fn control(Json(v): Json<Value>) -> ApiResult {
         let _ = std::fs::write("/tmp/fb_page", "hc-mode\n");
     }
     Ok(Json(json!({"ok": true, "sent": line})))
+}
+
+async fn get_device() -> Json<Value> {
+    let dev = store::load_device();
+    Json(json!({
+        "ok": true,
+        "device": dev,
+        "hostname": runtime::hostname(),
+        "ip": runtime::ip_address(),
+        "celebration_styles": store::CELEBRATION_STYLES,
+    }))
+}
+
+async fn put_device(Json(mut d): Json<store::DeviceSettings>) -> ApiResult {
+    d.device_name = d.device_name.trim().to_string();
+    d.validate().map_err(bad)?;
+    store::save_device(&d).map_err(oops)?;
+    let host = store::sanitize_hostname(&d.device_name);
+    if !host.is_empty() {
+        let _ = std::fs::write("/proc/sys/kernel/hostname", &host);
+        let _ = std::fs::write("/etc/hostname", format!("{host}\n"));
+        let _ = store::atomic_write(&store::path("hostname"), format!("{host}\n").as_bytes());
+    }
+    runtime::write_status_file();
+    Ok(Json(json!({"ok": true, "device": d, "hostname": runtime::hostname()})))
+}
+
+// ---------------------------------------------------------------- GitHub OTA
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct OtaProgress {
+    state: String,
+    tag: String,
+    downloaded: u64,
+    total: u64,
+    percent: u8,
+    message: String,
+}
+
+impl Default for OtaProgress {
+    fn default() -> Self {
+        Self { state: "idle".into(), tag: String::new(), downloaded: 0, total: 0, percent: 0, message: String::new() }
+    }
+}
+
+static OTA_STATE: std::sync::OnceLock<std::sync::Mutex<OtaProgress>> = std::sync::OnceLock::new();
+fn ota_lock() -> std::sync::MutexGuard<'static, OtaProgress> {
+    OTA_STATE.get_or_init(|| std::sync::Mutex::new(OtaProgress::default())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(serde::Deserialize)]
+struct ReleasesQ {
+    prerelease: Option<bool>,
+}
+
+async fn github_releases(Query(q): Query<ReleasesQ>) -> ApiResult {
+    let include_pre = q.prerelease.unwrap_or(false);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.3")
+        .build()
+        .map_err(oops)?;
+    let resp = client
+        .get(GITHUB_RELEASES_API)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| bad(format!("GitHub API unreachable: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(bad(format!("GitHub API returned HTTP {}", resp.status().as_u16())));
+    }
+    let raw: Vec<Value> = resp.json().await.map_err(|e| bad(format!("invalid GitHub JSON: {e}")))?;
+    let mut releases = Vec::new();
+    for r in raw {
+        if r.get("draft").and_then(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let pre = r.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false);
+        if pre && !include_pre {
+            continue;
+        }
+        let assets = r.get("assets").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let bundle = assets.iter().find(|a| {
+            let nm = a.get("name").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+            (nm.ends_with(".bin") || nm.ends_with(".mjbundl")) && !nm.ends_with(".zip")
+        });
+        let Some(asset) = bundle else { continue };
+        releases.push(json!({
+            "tag_name": r.get("tag_name").and_then(|v| v.as_str()).unwrap_or(""),
+            "name": r.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+            "prerelease": pre,
+            "published_at": r.get("published_at").and_then(|v| v.as_str()).unwrap_or(""),
+            "body": r.get("body").and_then(|v| v.as_str()).unwrap_or("").chars().take(1200).collect::<String>(),
+            "asset_name": asset.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+            "download_url": asset.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or(""),
+            "size": asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+        }));
+    }
+    Ok(Json(json!({"ok": true, "current": VERSION, "releases": releases})))
+}
+
+#[derive(serde::Deserialize)]
+struct GithubInstallReq {
+    url: String,
+    #[serde(default)]
+    tag: String,
+    #[serde(default)]
+    sha256: Option<String>,
+}
+
+async fn github_install(Json(req): Json<GithubInstallReq>) -> ApiResult {
+    if !req.url.starts_with(GITHUB_DOWNLOAD_PREFIX) {
+        return Err(bad("download URL must come from tadets-hash/hcukOS-Avalon-Nano3S GitHub releases"));
+    }
+    {
+        let mut st = ota_lock();
+        if matches!(st.state.as_str(), "downloading" | "verifying" | "applying") {
+            return Err(bad("a GitHub OTA install is already in progress"));
+        }
+        *st = OtaProgress {
+            state: "downloading".into(),
+            tag: req.tag.clone(),
+            downloaded: 0,
+            total: 0,
+            percent: 0,
+            message: "Connecting to GitHub…".into(),
+        };
+    }
+    tokio::spawn(async move {
+        let client = match reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(300))
+            .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.3")
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                let mut st = ota_lock();
+                st.state = "error".into();
+                st.message = format!("HTTP client error: {e}");
+                return;
+            }
+        };
+        let mut resp = match client.get(&req.url).send().await {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                let mut st = ota_lock();
+                st.state = "error".into();
+                st.message = format!("GitHub download HTTP {}", r.status().as_u16());
+                return;
+            }
+            Err(e) => {
+                let mut st = ota_lock();
+                st.state = "error".into();
+                st.message = format!("Download failed: {e}");
+                return;
+            }
+        };
+        let total = resp.content_length().unwrap_or(0);
+        {
+            let mut st = ota_lock();
+            st.total = total;
+            st.message = "Downloading MJBUNDL1 firmware…".into();
+        }
+        let mut buf: Vec<u8> = Vec::with_capacity(total.min(32 * 1024 * 1024) as usize);
+        while let Ok(Some(chunk)) = resp.chunk().await {
+            buf.extend_from_slice(&chunk);
+            if buf.len() > 40 * 1024 * 1024 {
+                let mut st = ota_lock();
+                st.state = "error".into();
+                st.message = "Bundle exceeds maximum allowed size".into();
+                return;
+            }
+            let mut st = ota_lock();
+            st.downloaded = buf.len() as u64;
+            st.percent = if total > 0 { ((st.downloaded * 100) / total).min(99) as u8 } else { 50 };
+        }
+        {
+            let mut st = ota_lock();
+            st.state = "applying".into();
+            st.percent = 99;
+            st.message = "Verifying MJBUNDL1 & flashing…".into();
+        }
+        let body = axum::body::Body::from(buf);
+        match crate::api::v0::apply_firmware_bundle_body(body, req.sha256).await {
+            Ok(applied) => {
+                let mut st = ota_lock();
+                st.state = "rebooting".into();
+                st.percent = 100;
+                st.message = format!("Flashed ({}); rebooting…", applied.join(", "));
+            }
+            Err((_, msg)) => {
+                let mut st = ota_lock();
+                st.state = "error".into();
+                st.message = msg;
+            }
+        }
+    });
+    Ok(Json(json!({"ok": true, "state": "downloading"})))
+}
+
+async fn github_status() -> Json<Value> {
+    let st = ota_lock().clone();
+    Json(json!({"ok": true, "ota": st}))
 }
 

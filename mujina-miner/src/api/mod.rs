@@ -9,7 +9,7 @@ mod dashboard;
 mod registry;
 mod server;
 mod system;
-mod v0;
+pub(crate) mod v0;
 
 pub use registry::BoardRegistration;
 pub use server::{ApiConfig, serve};

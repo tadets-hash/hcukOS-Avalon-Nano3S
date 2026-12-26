@@ -110,7 +110,7 @@ pub fn apply_user_pools(set: PoolSet) -> Result<(), String> {
     Ok(())
 }
 
-fn ip_address() -> String {
+pub fn ip_address() -> String {
     // IP of the interface used for the default route, without sending packets.
     if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0")
         && sock.connect("1.1.1.1:80").is_ok()
@@ -121,7 +121,12 @@ fn ip_address() -> String {
     String::new()
 }
 
-fn hostname() -> String {
+pub fn hostname() -> String {
+    let dev = store::load_device();
+    let h = store::sanitize_hostname(&dev.device_name);
+    if !h.is_empty() {
+        return h;
+    }
     std::fs::read_to_string("/proc/sys/kernel/hostname").map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
@@ -167,6 +172,18 @@ pub fn active_pool(t: &MinerTelemetry, engine: &Engine) -> (String, String, Stri
 
 pub fn network_difficulty() -> Option<f64> {
     lock().net_difficulty
+}
+
+pub fn active_coin_for_url(url: &str) -> String {
+    let s = lock();
+    match s.engine.describe_url(url) {
+        Some((i, backup)) => {
+            let slot = &s.engine.cfg.slots[i];
+            let ep = if backup { &slot.backup.ep } else { &slot.primary };
+            super::coin::ticker(super::coin::resolve(slot.manual_coin(), &ep.url, &ep.user)).to_string()
+        }
+        None => super::coin::ticker(super::coin::resolve(0, url, "")).to_string(),
+    }
 }
 
 pub fn telemetry_snapshot() -> Option<MinerTelemetry> {
@@ -379,7 +396,9 @@ pub fn spawn(
                 _ = shutdown.cancelled() => break,
                 _ = tick.tick() => {}
             }
-            if last_net.map(|t| t.elapsed() > Duration::from_secs(600)).unwrap_or(true) {
+            let have_diff = lock().net_difficulty.is_some();
+            let interval = if have_diff { Duration::from_secs(600) } else { Duration::from_secs(15) };
+            if last_net.map(|t| t.elapsed() > interval).unwrap_or(true) {
                 last_net = Some(Instant::now());
                 fetch_network().await;
             }
@@ -390,16 +409,15 @@ pub fn spawn(
 }
 
 async fn fetch_network() {
-    let client = match reqwest::Client::builder().timeout(Duration::from_secs(8)).build() {
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.3")
+        .build()
+    {
         Ok(c) => c,
         Err(_) => return,
     };
-    if let Ok(r) = client.get("https://mempool.space/api/v1/difficulty-adjustment").send().await
-        && let Ok(v) = r.json::<serde_json::Value>().await
-    {
-        // difficulty-adjustment has no difficulty; use blocks tip + block detail
-        let _ = v;
-    }
+    let mut got_diff = false;
     if let Ok(r) = client.get("https://mempool.space/api/blocks/tip/height").send().await
         && let Ok(h) = r.text().await
         && let Ok(h) = h.trim().parse::<u64>()
@@ -408,6 +426,24 @@ async fn fetch_network() {
         if let Ok(r) = client.get(format!("https://mempool.space/api/v1/blocks/{h}")).send().await
             && let Ok(v) = r.json::<serde_json::Value>().await
             && let Some(d) = v.as_array().and_then(|a| a.first()).and_then(|b| b.get("difficulty")).and_then(|d| d.as_f64())
+            && d > 0.0
+        {
+            lock().net_difficulty = Some(d);
+            got_diff = true;
+        }
+    }
+    if !got_diff {
+        if lock().block_height.is_none()
+            && let Ok(r) = client.get("https://blockstream.info/api/blocks/tip/height").send().await
+            && let Ok(h) = r.text().await
+            && let Ok(h) = h.trim().parse::<u64>()
+        {
+            lock().block_height = Some(h);
+        }
+        if let Ok(r) = client.get("https://blockchain.info/q/getdifficulty").send().await
+            && let Ok(tx) = r.text().await
+            && let Ok(d) = tx.trim().parse::<f64>()
+            && d > 0.0
         {
             lock().net_difficulty = Some(d);
         }

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{pools::PoolSet, sched::Timetable};
 
-pub const VERSION: &str = "v0.1.0-beta.2";
+pub const VERSION: &str = "v0.1.0-beta.3";
 pub const CREDIT: &str = "Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot";
 
 pub fn dir() -> PathBuf {
@@ -50,6 +50,7 @@ pub const BUTTON_FILE: &str = "hcukos-button.json";
 pub const LOGO_RAW: &str = "hcukos-lcd-logo.565a";
 pub const LOGO_PNG: &str = "hcukos-lcd-logo.png";
 pub const BLOCKS_FILE: &str = "hcukos-blocks.json";
+pub const DEVICE_FILE: &str = "hcukos-device.json";
 
 pub fn sched_file(kind: &str) -> String {
     format!("hcukos-sched-{kind}.json")
@@ -292,6 +293,77 @@ pub fn save_blocks(b: &[BlockEntry]) -> io::Result<()> {
     write_json(BLOCKS_FILE, &b)
 }
 
+pub const CELEBRATION_STYLES: [&str; 5] = ["confetti", "forge_sparks", "shooting_star", "forcefield", "off"];
+
+/// Unified device name, custom pool-wallet link overrides, and celebration styles.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceSettings {
+    pub device_name: String,
+    pub pool_link_overrides: String,
+    pub best_celebration: String,
+    pub block_celebration: String,
+}
+
+impl Default for DeviceSettings {
+    fn default() -> Self {
+        Self {
+            device_name: String::new(),
+            pool_link_overrides: String::new(),
+            best_celebration: "forge_sparks".into(),
+            block_celebration: "confetti".into(),
+        }
+    }
+}
+
+impl DeviceSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.device_name.chars().count() > 48 {
+            return Err("device_name must be <= 48 characters".into());
+        }
+        if self.pool_link_overrides.len() > 4096 {
+            return Err("pool_link_overrides too long".into());
+        }
+        if !CELEBRATION_STYLES.contains(&self.best_celebration.as_str()) {
+            return Err(format!("unknown best_celebration {:?}", self.best_celebration));
+        }
+        if !CELEBRATION_STYLES.contains(&self.block_celebration.as_str()) {
+            return Err(format!("unknown block_celebration {:?}", self.block_celebration));
+        }
+        Ok(())
+    }
+}
+
+pub fn load_device() -> DeviceSettings {
+    read_json::<DeviceSettings>(DEVICE_FILE).unwrap_or_default()
+}
+pub fn save_device(d: &DeviceSettings) -> io::Result<()> {
+    write_json(DEVICE_FILE, d)
+}
+
+/// Sanitize a human-friendly device name into an RFC 1123 mDNS hostname.
+pub fn sanitize_hostname(name: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in name.trim().chars() {
+        let c = ch.to_ascii_lowercase();
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+        if out.len() >= 32 {
+            break;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
 /// Logo format shared with the LCD loader (nano3s_ui/c_driver/hc_lcd.c):
 /// "HCLG" + u16le w + u16le h + u8 flags (bit0 = A8 plane present) +
 /// RGB565 little-endian pixels + optional w*h A8 alpha bytes. Max 200x200.
@@ -316,7 +388,7 @@ pub fn validate_logo(data: &[u8]) -> Result<(u16, u16), String> {
 
 // ---------------------------------------------------------------- backup
 
-const BACKUP_FILES: [&str; 8] = [
+const BACKUP_FILES: [&str; 9] = [
     POOLS_FILE,
     "hcukos-sched-power.json",
     "hcukos-sched-pools.json",
@@ -325,6 +397,7 @@ const BACKUP_FILES: [&str; 8] = [
     LCD_FILE,
     BUTTON_FILE,
     BLOCKS_FILE,
+    DEVICE_FILE,
 ];
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -370,6 +443,9 @@ pub fn import_backup(doc: &BackupDoc) -> Result<Vec<String>, String> {
             let _: ButtonSettings = serde_json::from_value(v.clone()).map_err(|e| format!("{name}: {e}"))?;
         } else if name == BLOCKS_FILE {
             let _: Vec<BlockEntry> = serde_json::from_value(v.clone()).map_err(|e| format!("{name}: {e}"))?;
+        } else if name == DEVICE_FILE {
+            let d: DeviceSettings = serde_json::from_value(v.clone()).map_err(|e| format!("{name}: {e}"))?;
+            d.validate().map_err(|e| format!("{name}: {e}"))?;
         }
         staged.push((name.clone(), v.clone()));
     }
@@ -432,6 +508,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn device_settings_and_hostname() {
+        let d = DeviceSettings::default();
+        assert_eq!(d.best_celebration, "forge_sparks");
+        assert_eq!(d.block_celebration, "confetti");
+        assert!(d.validate().is_ok());
+        assert_eq!(sanitize_hostname("Iota Orionis"), "iota-orionis");
+        assert_eq!(sanitize_hostname("  Theta_Orionis #2!! "), "theta-orionis-2");
+        let mut bad = d.clone();
+        bad.best_celebration = "laser_beams".into();
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
     fn base64_roundtrip() {
         for v in [&b""[..], b"f", b"fo", b"foo", b"foob", &[0u8, 255, 17, 3][..]] {
             assert_eq!(b64_decode(&b64_encode(v)).unwrap(), v);
@@ -456,7 +545,6 @@ mod tests {
         assert!(validate_logo(b"nope").is_err());
     }
 
-    #[test]
     #[test]
     fn lcd_new_settings_defaults_and_validation() {
         let l = LcdSettings::default();

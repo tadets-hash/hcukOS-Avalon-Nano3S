@@ -77,7 +77,7 @@ fi
         ip=$(ifconfig wlan0 2>/dev/null | grep 'inet addr:' | cut -d: -f2 | cut -d' ' -f1)
         if [ -n "$ip" ]; then
             if [ "$(cat /tmp/fb_page 2>/dev/null)" = "wifi-setup" ]; then
-                echo "nano3s" > /tmp/fb_page
+                echo "hc-stats" > /tmp/fb_page
             fi
             break
         fi

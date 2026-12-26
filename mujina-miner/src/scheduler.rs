@@ -719,7 +719,8 @@ impl Scheduler {
         {
             let url = self.sources.get(task_entry.source_id).map(|s| s.url.clone().unwrap_or_else(|| s.name.clone())).unwrap_or_default();
             let nd = crate::hcukos::runtime::network_difficulty();
-            crate::hcukos::stats::record_share(share_d, true, &url, "", nd);
+            let coin = crate::hcukos::runtime::active_coin_for_url(&url);
+            crate::hcukos::stats::record_share(share_d, true, &url, &coin, nd);
         }
         if let Some(need) = need
             && !share_meets_pool_difficulty(need, share_d)

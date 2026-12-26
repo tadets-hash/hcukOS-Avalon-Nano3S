@@ -1798,6 +1798,23 @@ const BUNDLE_MAGIC: &[u8; 8] = b"MJBUNDL1";
 /// incrementally (same checks as the single-target endpoint), and synced
 /// *before* either is renamed into place, so a bad second binary can't leave
 /// the pair mismatched -- either both apply or neither does.
+/// hcukOS: apply a verified MJBUNDL1 bundle from a downloaded stream (GitHub OTA).
+pub(crate) async fn apply_firmware_bundle_body(
+    body: Body,
+    expected_sha: Option<String>,
+) -> Result<Vec<String>, (StatusCode, String)> {
+    let Json(resp) = handle_firmware_bundle_with(
+        body,
+        expected_sha,
+        &FIRMWARE_UPLOAD_LOCK,
+        &firmware_target_path,
+        &free_space_bytes,
+        schedule_reboot,
+    )
+    .await?;
+    Ok(resp.applied)
+}
+
 #[utoipa::path(
     post,
     path = "/firmware/bundle",

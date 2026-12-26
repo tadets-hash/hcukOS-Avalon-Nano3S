@@ -12,7 +12,8 @@ use super::{runtime, sched, store};
 
 pub const DEFAULT_PORT: u16 = 4028;
 const SETTINGS_FILE: &str = "hcukos-cgminer.json";
-const AM_VER: &str = "hcukOS-nano3s-0.1.0-beta.2";
+const AM_VER: &str = "hcukOS-nano3s-0.1.0-beta.3";
+const CGMINER_VER: &str = "4.11.1";
 const API_VER: &str = "3.7";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -189,6 +190,7 @@ fn workmode(s: &Snapshot) -> i32 {
 
 fn mm_id0(s: &Snapshot) -> String {
     let state = if s.paused { "In Idle" } else { "In Work" };
+    let pw = s.power_w.round().max(0.0) as i64;
     format!(
         "Ver[Nano3s-{AM_VER}] DNA[{}] Elapsed[{}] Temp[{}] TMax[{}] TAvg[{}] Fan1[{}] FanR[{}%] PS[0 {} 0 0 0 0 {}] GHSspd[{:.2}] GHSmm[{:.2}] GHSavg[{:.2}] WU[{:.2}] SYSTEMSTATU[Work: {}, Hash Board: 1] WORKMODE[{}] WORKLEVEL[0] HCLMODE[{}] HCLLEVEL[{}] MAC[{}] POOLS[{}]",
         s.dna,
@@ -198,8 +200,8 @@ fn mm_id0(s: &Snapshot) -> String {
         s.temp_avg,
         s.fan_rpm,
         s.fan_pct,
-        s.power_w.round() as i64,
-        (s.power_w * 100.0).round() as i64,
+        pw,
+        pw,
         s.ghs,
         s.ghs,
         s.ghs_avg,
@@ -246,8 +248,8 @@ fn text_reply(cmd: &str, s: &Snapshot) -> String {
     let ma = mhs(s.ghs_avg);
     match cmd {
         "version" => format!(
-            "{}VERSION,AvalonMiner={AM_VER},API={API_VER},PROD=Avalon Nano3s,MODEL=Nano3s,HWTYPE=MM3v1,SWTYPE=hcukOS,FWVERSION={AM_VER},DNA={},MAC={},UPAPI=2|",
-            status_text(s, 'S', 22, "AvalonMiner versions"), s.dna, s.mac
+            "{}VERSION,CGMiner={CGMINER_VER},API={API_VER},AvalonMiner={AM_VER},PROD=Avalon Nano3s,MODEL=Nano3s,HWTYPE=MM3v1,SWTYPE=hcukOS,FWVERSION={AM_VER},DNA={},MAC={},UPAPI=2|",
+            status_text(s, 'S', 22, "CGMiner versions"), s.dna, s.mac
         ),
         "summary" => format!(
             "{}SUMMARY,Elapsed={},MHS av={ma:.2},MHS 5s={m:.2},MHS 1m={m:.2},MHS 5m={m:.2},MHS 15m={m:.2},Found Blocks=0,Getworks={},Accepted={},Rejected={},Hardware Errors=0,Utility={:.2},Discarded=0,Stale=0,Get Failures=0,Local Work={},Remote Failures=0,Network Blocks={},Total MH={:.4},Work Utility={:.2},Difficulty Accepted={:.8},Difficulty Rejected={:.8},Difficulty Stale=0.00000000,Best Share={:.0},Device Hardware%=0.0000,Device Rejected%=0.0000,Pool Rejected%={:.4},Pool Stale%=0.0000,Last getwork=0|",
@@ -279,8 +281,8 @@ fn text_reply(cmd: &str, s: &Snapshot) -> String {
             out
         }
         "stats" | "estats" => format!(
-            "{}STATS=0,ID=AVALON0,Elapsed={},Calls=0,Wait=0.000000,Max=0.000000,Min=99999999.000000,MM ID0={},MM Count=1,Nonce Mask=25|",
-            status_text(s, 'S', 70, "AvalonMiner stats"), s.elapsed, mm_id0(s)
+            "{}STATS=0,ID=AVALON0,Elapsed={},Calls=0,Wait=0.000000,Max=0.000000,Min=99999999.000000,MM ID0={},MM Count=1,Nonce Mask=25|STATS=1,ID=POOL0,Elapsed={},Calls=0,Wait=0.000000,Max=0.000000,Min=99999999.000000,Pool Calls=0,Pool Attempts=0,Pool Wait=0.000000,Pool Max=0.000000,Pool Min=99999999.000000,Pool Av=0.000000,Work Had Roll Time=false,Work Can Roll=false,Work Had Expire=false,Work Roll Time=0,Work Diff=0.00000000,Min Diff=0.00000000,Max Diff=0.00000000,Min Diff Count=0,Max Diff Count=0,Times Sent={},Bytes Sent=0,Times Recv={},Bytes Recv=0,Net Bytes Sent=0,Net Bytes Recv=0|",
+            status_text(s, 'S', 70, "CGMiner stats"), s.elapsed, mm_id0(s), s.elapsed, s.accepted + s.rejected, s.accepted
         ),
         "litestats" => format!("{}MM ID0={},MM Count=1,Nonce Mask=25|", status_text(s, 'S', 70, "AvalonMiner stats"), mm_id0(s)),
         "devdetails" => format!("{}DEVDETAILS=0,Name=AVALON,ID=0,Driver=avalon,Kernel=,Model=Nano3s,Device Path=|", status_text(s, 'S', 69, "Device Details")),
@@ -306,9 +308,9 @@ fn json_reply(cmd: &str, s: &Snapshot) -> String {
     let ma = mhs(s.ghs_avg);
     let (status, key, val): (serde_json::Value, &str, serde_json::Value) = match cmd {
         "version" => (
-            status_json(s, 22, "AvalonMiner versions"),
+            status_json(s, 22, "CGMiner versions"),
             "VERSION",
-            serde_json::json!([{"AvalonMiner":AM_VER,"API":API_VER,"PROD":"Avalon Nano3s","MODEL":"Nano3s","HWTYPE":"MM3v1","SWTYPE":"hcukOS","FWVERSION":AM_VER,"DNA":s.dna,"MAC":s.mac,"UPAPI":"2"}]),
+            serde_json::json!([{"CGMiner":CGMINER_VER,"API":API_VER,"AvalonMiner":AM_VER,"PROD":"Avalon Nano3s","MODEL":"Nano3s","HWTYPE":"MM3v1","SWTYPE":"hcukOS","FWVERSION":AM_VER,"DNA":s.dna,"MAC":s.mac,"UPAPI":"2"}]),
         ),
         "summary" => (
             status_json(s, 11, "Summary"),
@@ -331,19 +333,32 @@ fn json_reply(cmd: &str, s: &Snapshot) -> String {
                     .collect(),
             ),
         ),
-        "stats" | "estats" | "litestats" => (
-            status_json(s, 70, "AvalonMiner stats"),
-            "STATS",
-            serde_json::json!([{
-                "STATS":0,"ID":"AVALON0","Elapsed":s.elapsed,"MM ID0":mm_id0(s),
-                "Ver":format!("Nano3s-{AM_VER}"),"Elapsed_s":s.elapsed,
-                "TAvg":s.temp_avg,"TMax":s.temp_max,"Fan1":s.fan_rpm,"FanR":s.fan_pct,
-                "PS":[0, s.power_w.round() as i64, 0, 0, 0, 0, (s.power_w * 100.0).round() as i64],
-                "GHSmm":s.ghs,"GHSavg":s.ghs_avg,"WORKMODE":workmode(s),"WORKLEVEL":0,
-                "HCLMODE":s.mode,"HCLLEVEL":s.mode_letter,"Power":s.power_w,
-                "MM Count":1,"Nonce Mask":25
-            }]),
-        ),
+        "stats" | "estats" | "litestats" => {
+            let pw = s.power_w.round().max(0.0) as i64;
+            (
+                status_json(s, 70, "CGMiner stats"),
+                "STATS",
+                serde_json::json!([
+                    {
+                        "STATS":0,"ID":"AVALON0","Elapsed":s.elapsed,"Calls":0,"Wait":0.0,"Max":0.0,"Min":99999999.0,
+                        "MM ID0":mm_id0(s),"MM Count":1,"Nonce Mask":25,
+                        "Ver":format!("Nano3s-{AM_VER}"),"Elapsed_s":s.elapsed,
+                        "TAvg":s.temp_avg,"TMax":s.temp_max,"Fan1":s.fan_rpm,"FanR":s.fan_pct,
+                        "PS":[0, pw, 0, 0, 0, 0, pw],
+                        "GHSmm":s.ghs,"GHSavg":s.ghs_avg,"WORKMODE":workmode(s),"WORKLEVEL":0,
+                        "HCLMODE":s.mode,"HCLLEVEL":s.mode_letter,"Power":s.power_w
+                    },
+                    {
+                        "STATS":1,"ID":"POOL0","Elapsed":s.elapsed,"Calls":0,"Wait":0.0,"Max":0.0,"Min":99999999.0,
+                        "Pool Calls":0,"Pool Attempts":0,"Pool Wait":0.0,"Pool Max":0.0,"Pool Min":99999999.0,"Pool Av":0.0,
+                        "Work Had Roll Time":false,"Work Can Roll":false,"Work Had Expire":false,"Work Roll Time":0,
+                        "Work Diff":0.0,"Min Diff":0.0,"Max Diff":0.0,"Min Diff Count":0,"Max Diff Count":0,
+                        "Times Sent":s.accepted + s.rejected,"Bytes Sent":0,"Times Recv":s.accepted,"Bytes Recv":0,
+                        "Net Bytes Sent":0,"Net Bytes Recv":0
+                    }
+                ]),
+            )
+        },
         "devdetails" => (
             status_json(s, 69, "Device Details"),
             "DEVDETAILS",
@@ -536,11 +551,17 @@ mod tests {
             assert!(v[key].is_array(), "{c} missing {key}");
         }
         let v: serde_json::Value = serde_json::from_str(&handle("{\"command\":\"version\"}", &s)).unwrap();
+        assert_eq!(v["VERSION"][0]["CGMiner"], "4.11.1");
         assert_eq!(v["VERSION"][0]["PROD"], "Avalon Nano3s");
         assert_eq!(v["VERSION"][0]["MODEL"], "Nano3s");
         let v: serde_json::Value = serde_json::from_str(&handle("{\"command\":\"estats\"}", &s)).unwrap();
+        assert_eq!(v["STATS"].as_array().unwrap().len(), 2);
+        assert_eq!(v["STATS"][0]["ID"], "AVALON0");
+        assert_eq!(v["STATS"][1]["ID"], "POOL0");
         assert_eq!(v["STATS"][0]["HCLLEVEL"], "M");
         assert_eq!(v["STATS"][0]["Fan1"], 4820);
+        assert_eq!(v["STATS"][0]["PS"][6], 98);
+        assert!(v["STATS"][0]["MM ID0"].as_str().unwrap().contains("PS[0 98 0 0 0 0 98]"));
         assert!(v["STATS"][0]["GHSmm"].as_f64().unwrap() > 5300.0);
         let v: serde_json::Value = serde_json::from_str(&handle("{\"command\":\"summary\"}", &s)).unwrap();
         assert_eq!(v["SUMMARY"][0]["Accepted"], 18342);

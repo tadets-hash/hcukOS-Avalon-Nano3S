@@ -353,19 +353,46 @@ static void load_state(void) {
     cp(S.fan, sizeof S.fan, kvs("duty", ""));
     S.fan_rpm = kvl("rpm", -1);
 
-    /* wifi */
+    /* wifi: parse real RSSI dBm from /proc/net/wireless level column (3rd field after ':'), fallback to iw */
     S.rssi[0] = 0; S.ssid[0] = 0;
     FILE *f = fopen("/proc/net/wireless", "r");
     if (f) {
         char line[200];
         int ln = 0;
         while (fgets(line, sizeof line, f)) {
-            if (++ln == 3) {
+            if (++ln >= 3) {
                 char *p = strchr(line, ':');
-                if (p) snprintf(S.rssi, sizeof S.rssi, "%d", atoi(p + 1));
+                if (p) {
+                    float w_link = 0.0f, w_level = 0.0f;
+                    if (sscanf(p + 1, "%*x %f %f", &w_link, &w_level) == 2) {
+                        int dbm = (int)w_level;
+                        if (dbm > 0 && dbm <= 255) dbm -= 256;
+                        if (dbm < 0 && dbm >= -120) {
+                            snprintf(S.rssi, sizeof S.rssi, "%d", dbm);
+                            break;
+                        }
+                    }
+                }
             }
         }
         fclose(f);
+    }
+    if (!S.rssi[0]) {
+        FILE *iw = popen("iw dev wlan0 link 2>/dev/null", "r");
+        if (iw) {
+            char line[200];
+            while (fgets(line, sizeof line, iw)) {
+                char *sp = strstr(line, "signal:");
+                if (sp) {
+                    int dbm = atoi(sp + 7);
+                    if (dbm < 0 && dbm >= -120) {
+                        snprintf(S.rssi, sizeof S.rssi, "%d", dbm);
+                        break;
+                    }
+                }
+            }
+            pclose(iw);
+        }
     }
     f = fopen("/data/userconfig/wpa_supplicant.conf", "r");
     if (f) {
@@ -619,7 +646,7 @@ static void page_stats(int idx) {
         /* degree sign via UTF-8 */
         char g[96];
         snprintf(g, sizeof g, "ASIC %s\xC2\xB0""C \xC2\xB7 FAN %s%s \xC2\xB7 BD %s", temp, S.fan[0] ? S.fan : "-", S.fan[0] ? "%" : "", bd);
-        center(188, g, &hc_font_raj13, T.muted);
+        center(186, g, &hc_font_raj12, T.muted);
     }
     draw_dots(214, idx);
 }
@@ -833,7 +860,8 @@ static void page_network(int idx) {
         snprintf(h, sizeof h, "%s%s", S.host[0] ? S.host : "nano3s", strstr(S.host, ".local") ? "" : ".local");
         center(112, h, &hc_font_raj14, T.text);
         char w[80];
-        if (S.ssid[0]) snprintf(w, sizeof w, "Wi-Fi %s%s%s dBm", S.ssid, S.rssi[0] ? " \xC2\xB7 " : "", S.rssi);
+        if (S.ssid[0] && S.rssi[0]) snprintf(w, sizeof w, "Wi-Fi %s \xC2\xB7 %s dBm", S.ssid, S.rssi);
+        else if (S.ssid[0]) snprintf(w, sizeof w, "Wi-Fi %s", S.ssid);
         else snprintf(w, sizeof w, "Wi-Fi -");
         label(30, 129, 180, w, &hc_font_raj13, T.muted, LV_TEXT_ALIGN_CENTER);
     }
@@ -849,7 +877,7 @@ static void page_network(int idx) {
         char g[48];
         snprintf(g, sizeof g, "%s TH/s \xC2\xB7 SHARES %s/%s", S.ths, S.acc, S.rej);
         center(170, g, &hc_font_raj12, T.muted);
-        center(187, "hcukOS v0.1.0-beta.2", &hc_font_raj11, T.muted);
+        center(187, "hcukOS v0.1.0-beta.3", &hc_font_raj11, T.muted);
     }
     draw_dots(207, idx);
 }
