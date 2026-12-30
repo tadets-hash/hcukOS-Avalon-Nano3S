@@ -302,6 +302,16 @@
       border-color: #ffd070 !important;
       color: #fff6e6 !important;
     }
+  
+  /* beta.4 hcukOS branding */
+  h1 .hc-hc{color:#FFFFFF !important}
+  h1 .hc-uk{color:#EF3B4D !important}
+  h1 .hc-os{color:#2DD4BF !important}
+  body{background:#071525 !important;color:#e7eefb}
+  a{color:#2DD4BF}
+  .hc-legacy-note{max-width:1100px;margin:8px auto;padding:8px 12px;border:1px solid rgba(211,160,73,.45);border-radius:10px;color:#a3b2cc;font-size:12px}
+  .hc-legacy-note a{color:#2DD4BF;text-decoration:none;font-weight:700}
+
   </style>
 <script src="/auth.js"></script>
 <link href="https://fonts.googleapis.com/css2?family=Jura:wght@400;600;700&display=swap" rel="stylesheet">
@@ -311,7 +321,8 @@
 <script>(function(){var t='cyberpunk';try{t=localStorage.getItem('mujina-theme')||t;}catch(e){}if(t==='apple')t='minimal';if(['cyberpunk','minimal','parasite','dune'].indexOf(t)<0)t='cyberpunk';document.body.className='theme-'+t;})();</script>
 <div class="wrap">
   <div class="top">
-    <h1><span class="chev">//</span>hcukOS <span style="color:var(--dim);font-weight:400">/ INFO</span></h1>
+    <h1><span class="chev">//</span><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span> <span style="color:var(--dim);font-weight:400">/ INFO</span></h1>
+    <div class="hc-legacy-note">Legacy board page, kept for advanced controls. <a href="/">Back to hcukOS</a> · Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot</div>
     <div class="status-strip"><span class="dot" id="connDot"></span><span id="connText">connecting…</span></div>
   </div>
   <nav class="menubar" aria-label="Main Menu">

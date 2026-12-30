@@ -13,6 +13,9 @@ libc = "0.2"
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true }
+# beta.4: HTTP upgrade for the read-only AxeOS-compatible /api/ws (HashWatcher)
+hyper = "1"
+hyper-util = { version = "0.1", features = ["tokio"] }
 bitcoin = { workspace = true }
 bitflags = { workspace = true }
 bitvec = { workspace = true }

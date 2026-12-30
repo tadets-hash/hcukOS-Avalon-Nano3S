@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{pools::PoolSet, sched::Timetable};
 
-pub const VERSION: &str = "v0.1.0-beta.3";
+pub const VERSION: &str = "v0.1.0-beta.4";
 pub const CREDIT: &str = "Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot";
 
 pub fn dir() -> PathBuf {

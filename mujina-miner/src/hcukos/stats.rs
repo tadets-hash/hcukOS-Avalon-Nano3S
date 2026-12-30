@@ -159,6 +159,20 @@ pub fn reset_all_time() {
 pub fn snapshot() -> serde_json::Value {
     with(|s| {
         let t = now();
+        // beta.4: a first-seen stamp saved before the clock was synced (e.g. 16 s after
+        // epoch) made every rolling window look years old and fully lit. Fall back to the
+        // oldest share with a real timestamp, else "now".
+        let first_seen = if s.first_seen_unix >= 1_700_000_000 {
+            s.first_seen_unix
+        } else {
+            s.history
+                .iter()
+                .chain(s.top.iter())
+                .map(|r| r.time)
+                .filter(|&x| x >= 1_700_000_000)
+                .min()
+                .unwrap_or(t)
+        };
         let best_in = |days: u64| -> f64 {
             let cut = t.saturating_sub(days * 86_400);
             s.history
@@ -172,7 +186,7 @@ pub fn snapshot() -> serde_json::Value {
         serde_json::json!({
             "session_best": s.session_best,
             "all_time_best": s.all_time_best,
-            "first_seen_unix": s.first_seen_unix,
+            "first_seen_unix": first_seen,
             "windows": {
                 "1d": best_in(1),
                 "7d": best_in(7),
@@ -180,7 +194,13 @@ pub fn snapshot() -> serde_json::Value {
                 "60d": best_in(60),
                 "90d": best_in(90),
                 "120d": best_in(120),
+                "150d": best_in(150),
                 "180d": best_in(180),
+                "210d": best_in(210),
+                "240d": best_in(240),
+                "270d": best_in(270),
+                "300d": best_in(300),
+                "330d": best_in(330),
                 "365d": best_in(365),
             },
             "top": s.top,

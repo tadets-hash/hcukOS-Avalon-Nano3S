@@ -411,7 +411,7 @@ pub fn spawn(
 async fn fetch_network() {
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
-        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.3")
+        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.4")
         .build()
     {
         Ok(c) => c,

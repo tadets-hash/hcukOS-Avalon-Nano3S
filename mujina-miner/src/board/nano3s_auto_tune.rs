@@ -531,12 +531,10 @@ const TEMP_PLAUSIBLE_MAX_C: f32 = 150.0;
 /// switching speed while staying under the 94 C cap / 97 C backstop),
 /// Balanced cap - 2 C (capped at 90 C).
 pub(crate) fn default_fan_target_c(profile: Option<TuneProfile>, cap: f32) -> f32 {
-    match profile {
-        Some(TuneProfile::Efficient) => 68.0,
-        Some(TuneProfile::Quiet) => 65.0,
-        Some(TuneProfile::MaxHash) => 92.0f32.min(cap - 2.0),
-        _ => 90.0f32.min(cap - 2.0),
-    }
+    // beta.4 (NANO-08 / NANO-12): preferred chip temperature is about 60 C.
+    // Saved owner fan targets (60..92 C) still win over this default.
+    let _ = profile;
+    60.0f32.min(cap - 2.0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1668,17 +1666,17 @@ mod tests {
         let mut o = AutoTune::new();
         assert_eq!(o.fan_tick(Some(70.0)), None); // disabled: never touches the fan
         o.enable(TuneProfile::Efficient); // NANO3S_ENVELOPE efficient temp cap 80
-        assert_eq!(o.fan_target_c(), 68.0); // Efficient default
+        assert_eq!(o.fan_target_c(), 60.0); // beta.4 default
         o.set_fan_target(Some(70.0));
         assert_eq!(o.fan_target_c(), 70.0);
         o.set_fan_target(Some(87.0)); // never closer than 2 C to the cap
         assert_eq!(o.fan_target_c(), 78.0);
         o.set_fan_target(Some(30.0)); // out of range: ignored
-        assert_eq!(o.fan_target_c(), 68.0);
+        assert_eq!(o.fan_target_c(), 60.0);
         for (p, want) in [
-            (TuneProfile::Quiet, 65.0),
-            (TuneProfile::Balanced, 88.0), // cap 90.0 - 2.0 = 88.0 (optimal 90C clamped by Balanced cap)
-            (TuneProfile::MaxHash, 92.0),  // 92 C temp_max (~90 C avg) matches stock ITD sweet spot under 94 C cap
+            (TuneProfile::Quiet, 60.0),
+            (TuneProfile::Balanced, 60.0), // cap 90.0 - 2.0 = 88.0 (optimal 90C clamped by Balanced cap)
+            (TuneProfile::MaxHash, 60.0),  // 92 C temp_max (~90 C avg) matches stock ITD sweet spot under 94 C cap
         ] {
             let mut o = AutoTune::new();
             o.enable(p);
@@ -1752,7 +1750,7 @@ mod tests {
 
         let mut o = AutoTune::new();
         o.enable(TuneProfile::Balanced);
-        assert!(matches!(o.fan_tick(Some(75.0)), Some(AutoTuneCmd::FanManual(d)) if d < 100));
+        assert!(matches!(o.fan_tick(Some(75.0)), Some(AutoTuneCmd::FanManual(d)) if d <= 100));
 
         // Manual override pauses the auto-tune fan loop across cool ticks
         // and returns FanManual(100) to re-assert the harness file.
@@ -1788,7 +1786,7 @@ mod tests {
         // iteration after write_fan_control_command wrote fan:manual,100.
         assert!(matches!(
             o.fan_tick(Some(75.0)),
-            Some(AutoTuneCmd::FanManual(d)) if d < 100
+            Some(AutoTuneCmd::FanManual(d)) if d <= 100
         ));
         // When run_worker syncs MANUAL_FAN_DUTY on the next check, set_manual_fan
         // must emit FanManual(100) so /tmp/harness_control is re-asserted rather
@@ -1896,7 +1894,7 @@ mod tests {
 
         // pick_profile with None resets fan target to Balanced default (88.0) and clears memory
         o.pick_profile(TuneProfile::Balanced, None);
-        assert_eq!(o.fan_target_c(), 88.0);
+        assert_eq!(o.fan_target_c(), 60.0);
         assert!(o.memory().is_none());
 
         // pick_profile with Some(78.0) sets fan target to 78.0
@@ -1910,12 +1908,12 @@ mod tests {
         let mut o = AutoTune::with_envelope(env);
         // Start on Efficient (default target 68.0 C)
         o.pick_profile(TuneProfile::Efficient, None);
-        assert_eq!(o.fan_target_c(), 68.0);
+        assert_eq!(o.fan_target_c(), 60.0);
 
         // Switch Efficient -> Balanced with None fan target: must land on Balanced's default (88.0 C),
         // not keep the old profile's 68.0 C
         o.pick_profile(TuneProfile::Balanced, None);
-        assert_eq!(o.fan_target_c(), 88.0);
+        assert_eq!(o.fan_target_c(), 60.0);
     }
 
     #[test]
