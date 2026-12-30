@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{cgminer, pools::PoolSet, runtime, sched, stats, store};
 
-pub const VERSION: &str = "0.1.0-beta.6";
+pub const VERSION: &str = "0.1.0-beta.7";
 const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/tadets-hash/hcukOS-Avalon-Nano3S/releases";
 const GITHUB_DOWNLOAD_PREFIX: &str = "https://github.com/tadets-hash/hcukOS-Avalon-Nano3S/releases/download/";
 const INDEX_HTML: &str = include_str!("../../assets/hcukos.html");
@@ -654,7 +654,7 @@ async fn github_releases(Query(q): Query<ReleasesQ>) -> ApiResult {
     let include_pre = q.prerelease.unwrap_or(false);
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
-        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.6")
+        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.7")
         .build()
         .map_err(oops)?;
     let resp = client
@@ -726,7 +726,7 @@ async fn github_install(Json(req): Json<GithubInstallReq>) -> ApiResult {
     tokio::spawn(async move {
         let client = match reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(300))
-            .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.6")
+            .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.7")
             .build()
         {
             Ok(c) => c,

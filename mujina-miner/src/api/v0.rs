@@ -685,7 +685,12 @@ async fn get_board_auto_tune(
     }
     #[cfg(feature = "nano3s")]
     {
-        Ok(Json(crate::board::nano3s_auto_tune::read_status()))
+        let mut st = crate::board::nano3s_auto_tune::read_status();
+        // The saved chip-temp target comes from flash, so it is reported
+        // right after a save and also while AutoTune is off.
+        st.fan_target_saved_c = crate::board::nano3s::persisted_auto_fan_target_c()
+            .or(st.fan_target_saved_c);
+        Ok(Json(st))
     }
     #[cfg(not(feature = "nano3s"))]
     {
@@ -908,7 +913,8 @@ async fn patch_board_fan(
     State(state): State<SharedState>,
     Path(name): Path<String>,
     Json(req): Json<BoardFanRequest>,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<axum::response::Response, StatusCode> {
+    use axum::response::IntoResponse;
     let known = state
         .board_registry
         .lock()
@@ -951,8 +957,14 @@ async fn patch_board_fan(
                 && req.mode.as_deref() == Some("auto")
                 && crate::board::nano3s_auto_tune::read_status().enabled;
             if !tuner_target {
-                crate::board::nano3s::write_fan_control_command(&format!("fan:{}", fields.join(",")))
-                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                if req.mode.as_deref() == Some("auto") && req.chip_temp_target_c.is_some() {
+                    // Target save while AutoTune is off: don't make the
+                    // response wait on the harness control file.
+                    crate::board::nano3s::notify_harness_fan_auto_async();
+                } else {
+                    crate::board::nano3s::write_fan_control_command(&format!("fan:{}", fields.join(",")))
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                }
             }
         }
         if let Some(t) = req.chip_temp_target_c {
@@ -960,14 +972,20 @@ async fn patch_board_fan(
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             if !crate::board::nano3s_auto_tune::read_status().enabled {
                 // AutoTune is off: the harness thermostat owns the fan.
-                crate::board::nano3s::write_fan_control_command(&format!("fan_chip_temp_target:{t}"))
-                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                crate::board::nano3s::notify_harness_fan_target_async(t);
             }
         }
-        Ok(StatusCode::OK)
+        // Report the saved target straight from flash so the UI can verify
+        // without waiting for the worker loop to publish it.
+        let mut st = crate::board::nano3s_auto_tune::read_status();
+        if let Some(c) = crate::board::nano3s::persisted_auto_fan_target_c() {
+            st.fan_target_saved_c = Some(c);
+        }
+        return Ok(Json(st).into_response());
     }
     #[cfg(not(feature = "nano3s"))]
     {
+        let _ = req;
         Err(StatusCode::NOT_IMPLEMENTED)
     }
 }

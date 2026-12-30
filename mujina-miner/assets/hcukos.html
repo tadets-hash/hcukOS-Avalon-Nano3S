@@ -162,12 +162,12 @@ input:-webkit-autofill,input:-webkit-autofill:hover,input:-webkit-autofill:focus
 .fw-reload{border-color:#2DD4BF}.fw-reload h3{color:#2DD4BF}
 </style></head>
 <body>
-<header><div class="hdr-brand"><img id="hdrLogo" class="hdr-logo" src="/hc-logo.png" alt="Logo"><div class="wm" aria-label="hcukOS"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></div><span class="hdr-sub">HashChaserUK · Sortem Venor</span><span class="muted small">v0.1.0-beta.6</span></div>
+<header><div class="hdr-brand"><img id="hdrLogo" class="hdr-logo" src="/hc-logo.png" alt="Logo"><div class="wm" aria-label="hcukOS"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></div><span class="hdr-sub">HashChaserUK · Sortem Venor</span><span class="muted small">v0.1.0-beta.7</span></div>
 <div class="hpills"><select id="hdrTheme" class="hdr-theme" aria-label="Web theme"><option value="hcukos">hcukOS</option><option value="dark">Dark</option><option value="cyber">Cyberpunk</option></select><span class="hc-status hc-status-connecting" id="hpConn">Connecting</span><span class="hc-status hc-status-idle" id="hpMode">Mode –</span><span class="hdr-gold-pill" id="boardBadge"><span class="ip-part" id="hdrIp"></span><span id="hdrName">Avalon Nano 3S</span></span></div></header>
 <div class="wrap"><nav class="hc-sb-wrap" id="nav"></nav><main id="main"></main></div>
 <div class="hc-modal-bg" id="advGate"><div class="hc-modal"><h3>⚠️ Advanced Hardware Controls</h3><p class="small" style="line-height:1.5;margin:0 0 14px">Advanced Tuning directly overrides USB-C PD power ceilings, ASIC hashrate autotune targets, and thermal fan limits. Misuse can overheat or damage hardware.<br><br>Are you sure you want to enter?</p><div class="row" style="justify-content:flex-end;margin:0"><button class="btn" id="advCancel">Cancel</button><button class="btn danger" id="advConfirm">I understand — Enter Advanced Tuning</button></div></div></div>
 <div class="toast" id="toast" title="Click to dismiss"></div><canvas id="hcCeleb"></canvas>
-<footer><div><span class="wm" style="font-size:1rem"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></span> for Avalon Nano 3S v0.1.0-beta.6 · Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot</div>
+<footer><div><span class="wm" style="font-size:1rem"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></span> for Avalon Nano 3S v0.1.0-beta.7 · Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot</div>
 <div>Warm shout-outs to IxTech / Mujina, the 256 Foundation, and Canaan / Avalon · <a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noopener">GPL-3.0</a></div></footer>
 <script>
 "use strict";
@@ -778,24 +778,43 @@ function fanTargetMsg(id,t,err){
  e.textContent=t;e.style.color=err?"#ff6b6b":"";
  e.setAttribute("role",err?"alert":"status");
 }
+async function withTimeout(promise,ms,what){
+ let timer;
+ try{
+  return await Promise.race([promise,new Promise((_,rej)=>{timer=setTimeout(()=>rej(new Error(what+" timed out after "+Math.round(ms/1000)+" s")),ms)})]);
+ }finally{clearTimeout(timer)}
+}
+function savedFanTarget(t){
+ if(!t)return null;
+ if(t.fan_target_saved_c!=null)return +t.fan_target_saved_c;
+ if(t.fan_target_c!=null)return +t.fan_target_c;
+ return null;
+}
 async function saveFanTarget(inputId,msgId,button){
+ // Show progress before anything else, so the press is acknowledged at once.
+ fanTargetMsg(msgId,"Saving…",false);
  if(button)button.disabled=true;
  try{
   const t=parseFanTarget($(inputId).value);
-  fanTargetMsg(msgId,"Saving…",false);
+  let resp=null;
   try{
-   await api("/api/v0/boards/nano3s-0/fan",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({mode:"auto",chip_temp_target_c:t})});
+   resp=await withTimeout(api("/api/v0/boards/nano3s-0/fan",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({mode:"auto",chip_temp_target_c:t})}),8000,"Save");
   }catch(e){throw new Error("Chip-temp target not saved ("+e.message+"). Allowed range: 45–92 °C.");}
   let rb=null,readError=null;
-  for(let i=0;i<12;i++){
+  if(resp && resp.fan_target_saved_c!=null && Math.abs(+resp.fan_target_saved_c-t)<0.01) rb=resp;
+  for(let i=0;!rb && i<6;i++){
    try{
-    rb=await api("/api/v0/boards/nano3s-0/tuner",{cache:"no-store"});readError=null;
-    if(rb.fan_target_saved_c!=null && Math.abs(+rb.fan_target_saved_c-t)<0.01) break;
+    const g=await withTimeout(api("/api/v0/boards/nano3s-0/tuner",{cache:"no-store"}),4000,"Read-back");readError=null;
+    if(g && g.fan_target_saved_c!=null && Math.abs(+g.fan_target_saved_c-t)<0.01){rb=g;break}
+    rb=null; if(g) readError=null;
+    if(g && i===5) rb={mismatch:g};
    }catch(e){readError=e;}
-   await new Promise(r=>setTimeout(r,400));
+   if(!rb) await new Promise(r=>setTimeout(r,400));
   }
-  if(!rb||rb.fan_target_saved_c==null||Math.abs(+rb.fan_target_saved_c-t)>=0.01){
-   const actual=rb&&rb.fan_target_c!=null?" Miner reports "+(+rb.fan_target_c)+" °C.":"";
+  if(!rb||rb.mismatch||rb.fan_target_saved_c==null||Math.abs(+rb.fan_target_saved_c-t)>=0.01){
+   const g=rb&&rb.mismatch?rb.mismatch:rb;
+   const shown=savedFanTarget(g);
+   const actual=shown!=null?" Miner reports "+shown+" °C.":"";
    throw new Error("Could not verify chip-temp target"+(readError?" ("+readError.message+")":"")+"."+actual+" Allowed range: 45–92 °C.");
   }
   const saved=+rb.fan_target_saved_c;
@@ -820,7 +839,7 @@ async function loadFanCard(){
   const t=await api("/api/v0/boards/nano3s-0/tuner");
   const live=$("#fanLive");
   if(live)live.textContent="Now: fan "+(t.fan_duty_percent??"–")+" % · target "+(t.fan_target_c??"–")+" °C · profile "+(t.profile||"–");
-  if($("#fanTarget") && t.fan_target_c!=null) $("#fanTarget").value=(+(t.fan_target_saved_c??t.fan_target_c)).toFixed(1);
+  if($("#fanTarget") && savedFanTarget(t)!=null) $("#fanTarget").value=savedFanTarget(t).toFixed(1);
  }catch(e){}
  try{
   const c=await api("/api/v0/boards/nano3s-0/fan-curve");
@@ -837,7 +856,6 @@ async function loadFanCard(){
     await api("/api/v0/boards/nano3s-0/fan",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({mode:"manual",manual_duty_percent:d})});
     msg("#fanMsg","Manual duty "+d+" % applied");
    }else{
-    fanTargetMsg("#fanMsg","",false);
     if(!await saveFanTarget("#fanTarget","#fanMsg",ap))return;
    }
    window.fanCardRefreshTimer=setTimeout(loadFanCard,1500);
@@ -854,8 +872,8 @@ async function loadFanCard(){
   if(hint){
    hint.style.display = isAuto ? "block" : "none";
    hint.innerHTML=ignored
-    ? "<b>Auto mode active:</b> the <b>Chip-temp target</b> controls the fan and this curve is ignored in Auto. The curve still applies when AutoTune is off. Emergency cooling always forces 100 % fan."
-    : "<b>Auto mode active:</b> the <b>Chip-temp target</b> controls the fan, and this saved curve is a <b>minimum floor</b>. The fan uses whichever needs more cooling at the current chip temperature. Emergency cooling always forces 100 % fan.";
+    ? "<b>Auto mode active:</b> the <b>Chip-temp target</b> controls the fan. <b>Fan curve in Auto</b> is set to <b>Ignore</b>, so this curve is not used in Auto (it still applies when AutoTune is off). Choose <b>Use as minimum floor</b> to make the curve a minimum fan speed. Emergency cooling always forces 100 % fan."
+    : "<b>Auto mode active:</b> <b>Fan curve in Auto</b> is set to <b>Use as minimum floor</b>. The fan follows the <b>Chip-temp target</b>, but never runs slower than this saved curve at the current temperature: whichever needs more cooling wins. Emergency cooling always forces 100 % fan.";
   }
  }
  if($("#fanMode")) $("#fanMode").onchange = syncCurveAutoHint;
@@ -867,6 +885,7 @@ async function loadFanCard(){
  const curveAuto=$("#fanCurveAuto");
  if(curveAuto)curveAuto.onchange=async()=>{
   const want=curveAuto.value;
+  fanTargetMsg("#fanCurveAutoMsg","Saving…",false);
   curveAuto.disabled=true;
   try{
    await put("/api/v0/hcukos/fan-curve-auto",{fan_curve_auto:want});
@@ -878,22 +897,45 @@ async function loadFanCard(){
   }catch(e){fanTargetMsg("#fanCurveAutoMsg","Save failed: "+e.message,true);toast(e.message,true)}
   finally{curveAuto.disabled=false;syncCurveAutoHint();}
  };
+ const curveMatches=(want,got)=>{
+  const a=want.map(p=>[+p.temp_c,+p.duty_pct]).sort((x,y)=>x[0]-y[0]);
+  const b=got.map(p=>[+p.temp_c,+p.duty_pct]).sort((x,y)=>x[0]-y[0]);
+  return a.length===b.length && a.every((p,i)=>Math.abs(p[0]-b[i][0])<0.01 && Math.abs(p[1]-b[i][1])<0.01);
+ };
+ const saveFanCurve=async(button,label)=>{
+  msg("#fanCurveMsg","Saving…");
+  const buttons=[$("#fanCurveSave"),$("#fanCurveSteep")].filter(Boolean);
+  buttons.forEach(b=>b.disabled=true);
+  try{
+   const want=FAN_CURVE.map(p=>({temp_c:+p.temp_c,duty_pct:+p.duty_pct}));
+   if(want.length<2) throw new Error("need at least 2 points");
+   let rb=await withTimeout(api("/api/v0/boards/nano3s-0/fan-curve",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({points:want})}),8000,"Save");
+   let pts=((rb&&rb.points)||[]).map(p=>({temp_c:+p.temp_c,duty_pct:+p.duty_pct}));
+   if(!curveMatches(want,pts)){
+    rb=await withTimeout(api("/api/v0/boards/nano3s-0/fan-curve",{cache:"no-store"}),4000,"Read-back");
+    pts=((rb&&rb.points)||[]).map(p=>({temp_c:+p.temp_c,duty_pct:+p.duty_pct}));
+   }
+   if(!curveMatches(want,pts)) throw new Error("read-back does not match (miner has "+(pts.map(p=>p.temp_c+"°C→"+p.duty_pct+"%").join(", ")||"no curve")+")");
+   FAN_CURVE=pts; renderFanCurve();
+   const summary=FAN_CURVE.map(p=>p.temp_c+"°C→"+p.duty_pct+"%").join(", ");
+   msg("#fanCurveMsg",label+" saved & verified: "+summary);
+   toast(label+" saved & verified");
+  }catch(e){msg("#fanCurveMsg","Save failed: "+e.message);toast(e.message,true)}
+  finally{buttons.forEach(b=>b.disabled=false)}
+ };
  const sv=$("#fanCurveSave");
  if(sv)sv.onclick=async()=>{
-  readFanCurveInputs();
   msg("#fanCurveMsg","Saving…");
-  try{
-   await api("/api/v0/boards/nano3s-0/fan-curve",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({points:FAN_CURVE})});
-   const rb = await api("/api/v0/boards/nano3s-0/fan-curve");
-   const pts = (rb.points||[]).map(p=>({temp_c:+p.temp_c,duty_pct:+p.duty_pct}));
-   if(pts.length){ FAN_CURVE = pts; renderFanCurve(); }
-   const summary = FAN_CURVE.map(p=>p.temp_c+"°C→"+p.duty_pct+"%").join(", ");
-   msg("#fanCurveMsg","Saved & verified: "+summary);
-   toast("Fan curve saved & verified");
-  }catch(e){msg("#fanCurveMsg","Save failed: "+e.message);toast(e.message,true)}
+  readFanCurveInputs();
+  await saveFanCurve(sv,"Fan curve");
  };
  const st=$("#fanCurveSteep");
- if(st)st.onclick=()=>{FAN_CURVE=[{temp_c:22.5,duty_pct:20},{temp_c:35,duty_pct:30},{temp_c:45,duty_pct:50},{temp_c:55,duty_pct:80},{temp_c:60,duty_pct:100}];renderFanCurve();msg("#fanCurveMsg","Cooler curve loaded — press Save curve to apply")};
+ if(st)st.onclick=async()=>{
+  msg("#fanCurveMsg","Saving…");
+  FAN_CURVE=[{temp_c:22.5,duty_pct:20},{temp_c:35,duty_pct:30},{temp_c:45,duty_pct:50},{temp_c:55,duty_pct:80},{temp_c:60,duty_pct:100}];
+  renderFanCurve();
+  await saveFanCurve(st,"Cooler 60 °C curve");
+ };
 }
 function renderFanCurve(){
  const w=$("#fanCurveRows"); if(!w)return;
@@ -905,7 +947,7 @@ function readFanCurveInputs(){
 }
 /* ---------- reload after firmware update ---------- */
 let FW_WAIT=false;
-const FW_PAGE_VERSION="v0.1.0-beta.6";
+const FW_PAGE_VERSION="v0.1.0-beta.7";
 function normFw(v){return String(v||"").trim().replace(/^v/i,"");}
 function firmwareVersionFromName(name){
  const m=String(name||"").replace(/\.(bin|mjbundl)$/i,"").match(/v(\d+\.\d+\.\d+(?:-[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)?)$/i);
@@ -1097,7 +1139,7 @@ async function loadBrand(){const [r,dv]=await Promise.all([api("/api/v0/hcukos/l
 function drawSplash(cv,img,fill){const c=cv.getContext("2d"),[n,bg,ac,gd]=THEMES[(LCD&&LCD.lcd.theme)||"hcukos"];c.clearRect(0,0,240,240);c.save();c.beginPath();c.arc(120,120,120,0,Math.PI*2);c.clip();c.fillStyle=bg;c.fillRect(0,0,240,240);
  c.lineWidth=3;c.strokeStyle=ac;c.beginPath();c.arc(120,120,115,Math.PI/2,Math.PI*1.5);c.stroke();c.strokeStyle=gd;c.beginPath();c.arc(120,120,115,-Math.PI/2,Math.PI/2);c.stroke();
  if(img){const sc=Math.min(146/img.width,64/img.height,img.width>200?1:146/img.width);const w=Math.round(img.width*sc),h=Math.round(img.height*sc);c.drawImage(img,Math.round(120-w/2),48,w,h)}
- c.fillStyle=gd;c.font="bold 13px sans-serif";c.textAlign="center";c.fillText("hcukOS",120,150);c.fillStyle="#a3b2cc";c.font="11px sans-serif";c.fillText("Avalon Nano 3S · v0.1.0-beta.6",120,168);c.restore()}
+ c.fillStyle=gd;c.font="bold 13px sans-serif";c.textAlign="center";c.fillText("hcukOS",120,150);c.fillStyle="#a3b2cc";c.font="11px sans-serif";c.fillText("Avalon Nano 3S · v0.1.0-beta.7",120,168);c.restore()}
 function loadImg(src){return new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=src})}
 async function customLogoImg(){try{const r=await fetch("/api/v0/hcukos/lcd/logo");if(!r.ok)return null;const b=new Uint8Array(await r.arrayBuffer());if(b.length<9)return null;const w=b[4]|b[5]<<8,h=b[6]|b[7]<<8,al=b[8]&1;const cv=document.createElement("canvas");cv.width=w;cv.height=h;const c=cv.getContext("2d"),d=c.createImageData(w,h);
   for(let i=0;i<w*h;i++){const v=b[9+i*2]|b[10+i*2]<<8;d.data[i*4]=((v>>11)&31)*255/31;d.data[i*4+1]=((v>>5)&63)*255/63;d.data[i*4+2]=(v&31)*255/31;d.data[i*4+3]=al?b[9+w*h*2+i]:255}c.putImageData(d,0,0);return cv}catch(e){return null}}
@@ -1196,7 +1238,7 @@ async function loadSystem(){
   ["Device Name", d.device_name || devR.hostname || "Avalon Nano 3S"],
   ["Hostname / mDNS", (devR.hostname || "nano3s") + ".local"],
   ["IP Address", devR.ip || (ST&&ST.ip) || location.hostname],
-  ["Firmware", "hcukOS v0.1.0-beta.6"],
+  ["Firmware", "hcukOS v0.1.0-beta.7"],
   ["Model", sys.model || sys.board || "Avalon Nano 3S (K230)"],
   ["Uptime", fmtUp((ST&&ST.uptime_secs) || sys.uptime_secs || 0)],
  ].map(([k,v])=>'<div class="tile" style="background:rgba(255,255,255,.025);border:1px solid var(--line3);border-radius:8px;padding:8px 10px"><div class="k">'+k+'</div><div class="v" style="font-size:1rem">'+esc(v)+'</div></div>').join("");
@@ -1227,7 +1269,7 @@ async function loadSystem(){
    '<div style="flex:1;min-width:220px"><div class="small muted" style="text-transform:uppercase;letter-spacing:.05em">Lightning address</div>'+
    '<div class="coffee-addr"><code id="coffeeAddr">chasingtheblocks@mannabitcoin.com</code><button class="btn" id="coffeeCopy">COPY</button></div>'+
    '<div class="small muted">Donations are completely optional and just a thank-you. They don&#39;t add or unlock anything, because hcukOS is already fully unlocked.</div></div></div></div>'+
-  '<div class="card c-gold"><h3>About</h3><div style="display:flex;align-items:baseline;gap:8px;margin-bottom:4px"><span class="wm" style="font-size:1.15rem"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></span><span>for Avalon Nano 3S · v0.1.0-beta.6</span></div>'+
+  '<div class="card c-gold"><h3>About</h3><div style="display:flex;align-items:baseline;gap:8px;margin-bottom:4px"><span class="wm" style="font-size:1.15rem"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></span><span>for Avalon Nano 3S · v0.1.0-beta.7</span></div>'+
    '<div>Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot</div>'+
    '<div class="muted small" style="margin-top:4px">Warm shout-outs to IxTech / Mujina, the 256 Foundation, Canaan / Avalon, and upstream open-source contributors · GPL-3.0-or-later</div></div>';
  $("#devSave").onclick=async()=>{try{d.device_name=$("#devName").value.trim();d.pool_link_overrides=$("#devOverrides").value;await put("/api/v0/hcukos/device",d);toast("Device settings saved");poll()}catch(e){toast(e.message,true)}};
@@ -1427,7 +1469,7 @@ async function loadAdvanced(){
   }catch(e){$("#advAtMsg").textContent="AutoTune API unavailable"}
   try{
    const t = await api("/api/v0/boards/nano3s-0/tuner");
-   if(t.fan_target_c!=null) $("#advFanTgt").value = +(+(t.fan_target_saved_c??t.fan_target_c)).toFixed(1);
+   if(savedFanTarget(t)!=null) $("#advFanTgt").value = savedFanTarget(t).toFixed(1);
   }catch(e){}
  };
  await refreshAdv();

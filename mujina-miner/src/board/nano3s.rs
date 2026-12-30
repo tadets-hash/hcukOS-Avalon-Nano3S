@@ -2190,24 +2190,28 @@ pub(crate) fn write_fan_curve_command(points: &[(f64, f64)]) -> std::io::Result<
     }
     crate::hcukos::store::atomic_write(&fan_curve_conf_path(), conf.as_bytes())?;
 
-    // 2. Notify the C harness live without getting clobbered by fan_tick
+    // 2. Notify the C harness live without getting clobbered by fan_tick.
+    //    Done on a background thread so the save request returns as soon as
+    //    the curve is on flash and read back.
     let body = sorted
         .iter()
         .map(|(t, d)| format!("{t}:{d}"))
         .collect::<Vec<_>>()
         .join(",");
-    let _guard = HARNESS_CTRL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    *FAN_CURVE_PENDING_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(std::time::Instant::now() + std::time::Duration::from_millis(1500));
-    let _ = std::fs::write(HARNESS_CONTROL_FILE, format!("fancurve:{body}"));
-    let status = auto_tune::read_status();
-    if status.enabled && MANUAL_FAN_DUTY.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
-        let last = *LAST_AUTO_FAN.lock().unwrap_or_else(|e| e.into_inner());
-        let mut deferred = DEFERRED_AUTO_FAN.lock().unwrap_or_else(|e| e.into_inner());
-        if deferred.is_none() && let Some(d) = last {
-            *deferred = Some(format!("fan:manual,{d}"));
+    std::thread::spawn(move || {
+        let _guard = HARNESS_CTRL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        *FAN_CURVE_PENDING_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(std::time::Instant::now() + std::time::Duration::from_millis(1500));
+        let _ = std::fs::write(HARNESS_CONTROL_FILE, format!("fancurve:{body}"));
+        let status = auto_tune::read_status();
+        if status.enabled && MANUAL_FAN_DUTY.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+            let last = *LAST_AUTO_FAN.lock().unwrap_or_else(|e| e.into_inner());
+            let mut deferred = DEFERRED_AUTO_FAN.lock().unwrap_or_else(|e| e.into_inner());
+            if deferred.is_none() && let Some(d) = last {
+                *deferred = Some(format!("fan:manual,{d}"));
+            }
         }
-    }
+    });
     Ok(())
 }
 
@@ -2233,6 +2237,31 @@ pub(crate) fn save_chip_fan_target(c: f32) -> std::io::Result<()> {
     *MANUAL_FAN_DUTY.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *pending = Some(c);
     Ok(())
+}
+
+/// Chip-temp target saved in `tuning.conf` (`auto_fan_target_c`), read fresh
+/// from flash so the API can report it straight after a save, before the
+/// worker loop has applied it, and while AutoTune is off.
+pub(crate) fn persisted_auto_fan_target_c() -> Option<f32> {
+    load_tuning().auto_fan_target_c
+}
+
+/// Sends a harness directive from a background thread so an API request
+/// never waits on `HARNESS_CTRL_LOCK` or the control-file write.
+fn notify_harness_async(cmd: String) {
+    std::thread::spawn(move || {
+        if let Err(e) = write_fan_control_command(&cmd) {
+            eprintln!("[nano3s] harness notify {cmd:?} failed: {e}");
+        }
+    });
+}
+
+pub(crate) fn notify_harness_fan_target_async(t: f64) {
+    notify_harness_async(format!("fan_chip_temp_target:{t}"));
+}
+
+pub(crate) fn notify_harness_fan_auto_async() {
+    notify_harness_async("fan:auto,".to_string());
 }
 
 fn apply_pending_fan_target(auto_tuner: &mut AutoTune) {
@@ -5163,6 +5192,36 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn chip_temp_target_55_persists_and_is_read_back_from_tuning_conf() {
+        let tmp_dir = std::env::temp_dir().join(format!("nano3s_fan_target_test_{}", std::process::id()));
+        let path = tmp_dir.join("tuning.conf");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let mut cfg = PersistedTuning {
+            auto_tune_profile: auto_tune::parse_choice("balanced").unwrap(),
+            auto_fan_target_c: Some(60.0),
+            ..Default::default()
+        };
+        write_tuning_conf_to(&path, &cfg);
+        assert_eq!(load_tuning_from(&path).auto_fan_target_c, Some(60.0));
+        // Saving 55 C (allowed since beta.6) keeps every other key.
+        cfg = load_tuning_from(&path);
+        cfg.auto_fan_target_c = Some(55.0);
+        write_tuning_conf_to(&path, &cfg);
+        let loaded = load_tuning_from(&path);
+        assert_eq!(loaded.auto_fan_target_c, Some(55.0));
+        assert_eq!(loaded.auto_tune_profile, auto_tune::parse_choice("balanced").unwrap());
+        // Out-of-range values on flash are ignored on load.
+        std::fs::write(&path, "auto_fan_target_c=40
+").unwrap();
+        assert_eq!(load_tuning_from(&path).auto_fan_target_c, None);
+        assert!(auto_tune::FAN_TARGET_RANGE_C.contains(&45.0));
+        assert!(auto_tune::FAN_TARGET_RANGE_C.contains(&55.0));
+        assert!(!auto_tune::FAN_TARGET_RANGE_C.contains(&44.9));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
     fn tuning_conf_persistence_roundtrip_and_target_memory() {
         let tmp_dir = std::env::temp_dir().join(format!("nano3s_tuning_test_{}", std::process::id()));
         let path = tmp_dir.join("tuning.conf");
