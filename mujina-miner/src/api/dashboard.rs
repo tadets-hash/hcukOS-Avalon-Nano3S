@@ -508,7 +508,7 @@ mod hcukos_cache_tests {
     #[tokio::test]
     async fn hcukos_pages_and_scripts_disable_caching() {
         let pages = [
-            crate::hcukos::web::index().await.into_response(),
+            crate::hcukos::web::index(axum::http::HeaderMap::new()).await.into_response(),
             serve_page().await.into_response(),
             serve_auth_js().await.into_response(),
         ];

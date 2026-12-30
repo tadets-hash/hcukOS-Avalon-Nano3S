@@ -10,6 +10,7 @@ default-run = "mujina-minerd"
 
 [dependencies]
 libc = "0.2"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true }

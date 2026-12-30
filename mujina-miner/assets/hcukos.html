@@ -162,12 +162,12 @@ input:-webkit-autofill,input:-webkit-autofill:hover,input:-webkit-autofill:focus
 .fw-reload{border-color:#2DD4BF}.fw-reload h3{color:#2DD4BF}
 </style></head>
 <body>
-<header><div class="hdr-brand"><img id="hdrLogo" class="hdr-logo" src="/hc-logo.png" alt="Logo"><div class="wm" aria-label="hcukOS"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></div><span class="hdr-sub">HashChaserUK · Sortem Venor</span><span class="muted small">v0.1.0-beta.7</span></div>
+<header><div class="hdr-brand"><img id="hdrLogo" class="hdr-logo" src="/hc-logo.png" alt="Logo"><div class="wm" aria-label="hcukOS"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></div><span class="hdr-sub">HashChaserUK · Sortem Venor</span><span class="muted small">v0.1.0-beta.8</span></div>
 <div class="hpills"><select id="hdrTheme" class="hdr-theme" aria-label="Web theme"><option value="hcukos">hcukOS</option><option value="dark">Dark</option><option value="cyber">Cyberpunk</option></select><span class="hc-status hc-status-connecting" id="hpConn">Connecting</span><span class="hc-status hc-status-idle" id="hpMode">Mode –</span><span class="hdr-gold-pill" id="boardBadge"><span class="ip-part" id="hdrIp"></span><span id="hdrName">Avalon Nano 3S</span></span></div></header>
 <div class="wrap"><nav class="hc-sb-wrap" id="nav"></nav><main id="main"></main></div>
 <div class="hc-modal-bg" id="advGate"><div class="hc-modal"><h3>⚠️ Advanced Hardware Controls</h3><p class="small" style="line-height:1.5;margin:0 0 14px">Advanced Tuning directly overrides USB-C PD power ceilings, ASIC hashrate autotune targets, and thermal fan limits. Misuse can overheat or damage hardware.<br><br>Are you sure you want to enter?</p><div class="row" style="justify-content:flex-end;margin:0"><button class="btn" id="advCancel">Cancel</button><button class="btn danger" id="advConfirm">I understand — Enter Advanced Tuning</button></div></div></div>
 <div class="toast" id="toast" title="Click to dismiss"></div><canvas id="hcCeleb"></canvas>
-<footer><div><span class="wm" style="font-size:1rem"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></span> for Avalon Nano 3S v0.1.0-beta.7 · Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot</div>
+<footer><div><span class="wm" style="font-size:1rem"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></span> for Avalon Nano 3S v0.1.0-beta.8 · Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot</div>
 <div>Warm shout-outs to IxTech / Mujina, the 256 Foundation, and Canaan / Avalon · <a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noopener">GPL-3.0</a></div></footer>
 <script>
 "use strict";
@@ -387,7 +387,9 @@ if($("#advCancel"))$("#advCancel").onclick=()=>$("#advGate").classList.remove("o
 if($("#advConfirm"))$("#advConfirm").onclick=()=>{ADV_UNLOCKED=true;$("#advGate").classList.remove("open");show("advanced");};
 
 /* ---------- status polling ---------- */
-async function poll(){let st;try{st=await api("/api/v0/hcukos/status")}
+let POLL_BUSY=false;
+async function poll(){if(POLL_BUSY)return;POLL_BUSY=true;try{await pollOnce()}finally{POLL_BUSY=false}}
+async function pollOnce(){let st;try{st=await api("/api/v0/hcukos/status")}
  catch(e){$("#hpConn").className="hc-status hc-status-offline";$("#hpConn").textContent="Offline";return}
  ST=st;$("#hpConn").className="hc-status hc-status-"+(ST.paused?"idle":"online");$("#hpConn").textContent=ST.paused?"Paused":"Online";
  $("#hpMode").textContent="Mode "+(ST.mode_letter||"–")+" · "+modeName(ST.mode)+(ST.paused?" (paused)":"");
@@ -673,7 +675,7 @@ $("#savePools").onclick=async()=>{c.recheck_min=+$("#recheck").value||15;c.failo
 
 /* ---------- Schedules ---------- */
 let SK="power", SCHED={};
-async function loadSched(){for(const k of ["power","pools","led","lcd"]){SCHED[k]=await api("/api/v0/hcukos/schedules/"+k)}renderSched()}
+async function loadSched(){const ks=["power","pools","led","lcd"];const rs=await Promise.all(ks.map(k=>api("/api/v0/hcukos/schedules/"+k)));ks.forEach((k,i)=>SCHED[k]=rs[i]);renderSched()}
 function actionEditor(k,a,idx){a=a||{};const at='data-k="'+idx+'"';
  if(k==="power"){const opts=[["low","Hardware Low"],["medium","Hardware Med"],["high","Hardware High"],["quiet","Quiet"],["efficient","Efficient"],["balanced","Balanced"],["max_hash","MaxHash"],["pause","Pause hashing"],["keep","Keep current"]];
   return '<select class="a-mode" '+at+'>'+opts.map(([v,l])=>'<option value="'+v+'"'+(a.mode===v?" selected":"")+'>'+l+'</option>').join("")+'</select>'}
@@ -835,14 +837,20 @@ async function saveFanTarget(inputId,msgId,button){
 }
 async function loadFanCard(){
  const msg=(id,t)=>{const e=$(id);if(e)e.textContent=t};
+ // Start all three reads together instead of one after another.
+ const tunerP=api("/api/v0/boards/nano3s-0/tuner").catch(()=>null);
+ const curveP=api("/api/v0/boards/nano3s-0/fan-curve").catch(()=>null);
+ const autoP=api("/api/v0/hcukos/fan-curve-auto",{cache:"no-store"}).catch(e=>({error:e}));
  try{
-  const t=await api("/api/v0/boards/nano3s-0/tuner");
+  const t=await tunerP;
+  if(!t) throw new Error("tuner unavailable");
   const live=$("#fanLive");
   if(live)live.textContent="Now: fan "+(t.fan_duty_percent??"–")+" % · target "+(t.fan_target_c??"–")+" °C · profile "+(t.profile||"–");
   if($("#fanTarget") && savedFanTarget(t)!=null) $("#fanTarget").value=savedFanTarget(t).toFixed(1);
  }catch(e){}
  try{
-  const c=await api("/api/v0/boards/nano3s-0/fan-curve");
+  const c=await curveP;
+  if(!c) throw new Error("curve unavailable");
   FAN_CURVE=(c.points||[]).map(p=>({temp_c:+p.temp_c,duty_pct:+p.duty_pct}));
   renderFanCurve();
  }catch(e){msg("#fanCurveMsg","Fan curve unavailable")}
@@ -878,7 +886,8 @@ async function loadFanCard(){
  }
  if($("#fanMode")) $("#fanMode").onchange = syncCurveAutoHint;
  try{
-  const a=await api("/api/v0/hcukos/fan-curve-auto",{cache:"no-store"});
+  const a=await autoP;
+  if(!a || a.error) throw (a&&a.error)||new Error("unavailable");
   curveAutoMode=a.fan_curve_auto==="ignore"?"ignore":"floor";
  }catch(e){fanTargetMsg("#fanCurveAutoMsg","Could not read Fan curve in Auto setting: "+e.message,true)}
  syncCurveAutoHint();
@@ -947,7 +956,7 @@ function readFanCurveInputs(){
 }
 /* ---------- reload after firmware update ---------- */
 let FW_WAIT=false;
-const FW_PAGE_VERSION="v0.1.0-beta.7";
+const FW_PAGE_VERSION="v0.1.0-beta.8";
 function normFw(v){return String(v||"").trim().replace(/^v/i,"");}
 function firmwareVersionFromName(name){
  const m=String(name||"").replace(/\.(bin|mjbundl)$/i,"").match(/v(\d+\.\d+\.\d+(?:-[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)?)$/i);
@@ -1139,7 +1148,7 @@ async function loadBrand(){const [r,dv]=await Promise.all([api("/api/v0/hcukos/l
 function drawSplash(cv,img,fill){const c=cv.getContext("2d"),[n,bg,ac,gd]=THEMES[(LCD&&LCD.lcd.theme)||"hcukos"];c.clearRect(0,0,240,240);c.save();c.beginPath();c.arc(120,120,120,0,Math.PI*2);c.clip();c.fillStyle=bg;c.fillRect(0,0,240,240);
  c.lineWidth=3;c.strokeStyle=ac;c.beginPath();c.arc(120,120,115,Math.PI/2,Math.PI*1.5);c.stroke();c.strokeStyle=gd;c.beginPath();c.arc(120,120,115,-Math.PI/2,Math.PI/2);c.stroke();
  if(img){const sc=Math.min(146/img.width,64/img.height,img.width>200?1:146/img.width);const w=Math.round(img.width*sc),h=Math.round(img.height*sc);c.drawImage(img,Math.round(120-w/2),48,w,h)}
- c.fillStyle=gd;c.font="bold 13px sans-serif";c.textAlign="center";c.fillText("hcukOS",120,150);c.fillStyle="#a3b2cc";c.font="11px sans-serif";c.fillText("Avalon Nano 3S · v0.1.0-beta.7",120,168);c.restore()}
+ c.fillStyle=gd;c.font="bold 13px sans-serif";c.textAlign="center";c.fillText("hcukOS",120,150);c.fillStyle="#a3b2cc";c.font="11px sans-serif";c.fillText("Avalon Nano 3S · v0.1.0-beta.8",120,168);c.restore()}
 function loadImg(src){return new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=src})}
 async function customLogoImg(){try{const r=await fetch("/api/v0/hcukos/lcd/logo");if(!r.ok)return null;const b=new Uint8Array(await r.arrayBuffer());if(b.length<9)return null;const w=b[4]|b[5]<<8,h=b[6]|b[7]<<8,al=b[8]&1;const cv=document.createElement("canvas");cv.width=w;cv.height=h;const c=cv.getContext("2d"),d=c.createImageData(w,h);
   for(let i=0;i<w*h;i++){const v=b[9+i*2]|b[10+i*2]<<8;d.data[i*4]=((v>>11)&31)*255/31;d.data[i*4+1]=((v>>5)&63)*255/63;d.data[i*4+2]=(v&31)*255/31;d.data[i*4+3]=al?b[9+w*h*2+i]:255}c.putImageData(d,0,0);return cv}catch(e){return null}}
@@ -1238,7 +1247,7 @@ async function loadSystem(){
   ["Device Name", d.device_name || devR.hostname || "Avalon Nano 3S"],
   ["Hostname / mDNS", (devR.hostname || "nano3s") + ".local"],
   ["IP Address", devR.ip || (ST&&ST.ip) || location.hostname],
-  ["Firmware", "hcukOS v0.1.0-beta.7"],
+  ["Firmware", "hcukOS v0.1.0-beta.8"],
   ["Model", sys.model || sys.board || "Avalon Nano 3S (K230)"],
   ["Uptime", fmtUp((ST&&ST.uptime_secs) || sys.uptime_secs || 0)],
  ].map(([k,v])=>'<div class="tile" style="background:rgba(255,255,255,.025);border:1px solid var(--line3);border-radius:8px;padding:8px 10px"><div class="k">'+k+'</div><div class="v" style="font-size:1rem">'+esc(v)+'</div></div>').join("");
@@ -1269,7 +1278,7 @@ async function loadSystem(){
    '<div style="flex:1;min-width:220px"><div class="small muted" style="text-transform:uppercase;letter-spacing:.05em">Lightning address</div>'+
    '<div class="coffee-addr"><code id="coffeeAddr">chasingtheblocks@mannabitcoin.com</code><button class="btn" id="coffeeCopy">COPY</button></div>'+
    '<div class="small muted">Donations are completely optional and just a thank-you. They don&#39;t add or unlock anything, because hcukOS is already fully unlocked.</div></div></div></div>'+
-  '<div class="card c-gold"><h3>About</h3><div style="display:flex;align-items:baseline;gap:8px;margin-bottom:4px"><span class="wm" style="font-size:1.15rem"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></span><span>for Avalon Nano 3S · v0.1.0-beta.7</span></div>'+
+  '<div class="card c-gold"><h3>About</h3><div style="display:flex;align-items:baseline;gap:8px;margin-bottom:4px"><span class="wm" style="font-size:1.15rem"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></span><span>for Avalon Nano 3S · v0.1.0-beta.8</span></div>'+
    '<div>Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot</div>'+
    '<div class="muted small" style="margin-top:4px">Warm shout-outs to IxTech / Mujina, the 256 Foundation, Canaan / Avalon, and upstream open-source contributors · GPL-3.0-or-later</div></div>';
  $("#devSave").onclick=async()=>{try{d.device_name=$("#devName").value.trim();d.pool_link_overrides=$("#devOverrides").value;await put("/api/v0/hcukos/device",d);toast("Device settings saved");poll()}catch(e){toast(e.message,true)}};

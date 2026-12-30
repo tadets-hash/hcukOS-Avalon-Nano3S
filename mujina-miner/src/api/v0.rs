@@ -962,13 +962,18 @@ async fn patch_board_fan(
                     // response wait on the harness control file.
                     crate::board::nano3s::notify_harness_fan_auto_async();
                 } else {
-                    crate::board::nano3s::write_fan_control_command(&format!("fan:{}", fields.join(",")))
+                    let cmd = format!("fan:{}", fields.join(","));
+                    tokio::task::spawn_blocking(move || crate::board::nano3s::write_fan_control_command(&cmd))
+                        .await
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
                         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
                 }
             }
         }
         if let Some(t) = req.chip_temp_target_c {
-            crate::board::nano3s::save_chip_fan_target(t as f32)
+            tokio::task::spawn_blocking(move || crate::board::nano3s::save_chip_fan_target(t as f32))
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             if !crate::board::nano3s_auto_tune::read_status().enabled {
                 // AutoTune is off: the harness thermostat owns the fan.
@@ -1082,7 +1087,9 @@ async fn patch_board_fan_curve(
     #[cfg(feature = "nano3s")]
     {
         let points: Vec<(f64, f64)> = req.points.iter().map(|p| (p.temp_c, p.duty_pct)).collect();
-        crate::board::nano3s::write_fan_curve_command(&points)
+        tokio::task::spawn_blocking(move || crate::board::nano3s::write_fan_curve_command(&points))
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         let readback: Vec<FanCurvePoint> = crate::board::nano3s::read_fan_curve()
             .into_iter()

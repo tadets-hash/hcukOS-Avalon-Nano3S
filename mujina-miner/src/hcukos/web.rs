@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{cgminer, pools::PoolSet, runtime, sched, stats, store};
 
-pub const VERSION: &str = "0.1.0-beta.7";
+pub const VERSION: &str = "0.1.0-beta.8";
 const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/tadets-hash/hcukOS-Avalon-Nano3S/releases";
 const GITHUB_DOWNLOAD_PREFIX: &str = "https://github.com/tadets-hash/hcukOS-Avalon-Nano3S/releases/download/";
 const INDEX_HTML: &str = include_str!("../../assets/hcukos.html");
@@ -76,8 +76,47 @@ fn boot_session() -> &'static str {
     })
 }
 
-pub async fn index() -> impl IntoResponse {
-    ([(header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")], Html(INDEX_HTML))
+/// The page is ~190 KB of HTML/JS. Serve it gzip-compressed (compressed once)
+/// when the browser accepts gzip, so page loads and refreshes are much smaller.
+static INDEX_GZ: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+
+fn index_gz() -> &'static [u8] {
+    INDEX_GZ.get_or_init(|| {
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        let _ = enc.write_all(INDEX_HTML.as_bytes());
+        enc.finish().unwrap_or_default()
+    })
+}
+
+pub async fn index(headers: axum::http::HeaderMap) -> impl IntoResponse {
+    let accepts_gzip = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.split(',').any(|e| e.trim().split(';').next().unwrap_or("").trim() == "gzip"))
+        .unwrap_or(false);
+    let gz = index_gz();
+    if accepts_gzip && !gz.is_empty() {
+        return (
+            [
+                (header::CACHE_CONTROL, "no-cache, no-store, must-revalidate"),
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CONTENT_ENCODING, "gzip"),
+                (header::VARY, "Accept-Encoding"),
+            ],
+            gz.to_vec(),
+        )
+            .into_response();
+    }
+    (
+        [
+            (header::CACHE_CONTROL, "no-cache, no-store, must-revalidate"),
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::VARY, "Accept-Encoding"),
+        ],
+        Html(INDEX_HTML),
+    )
+        .into_response()
 }
 
 /// The original Mujina dashboard stays reachable for advanced settings.
@@ -211,6 +250,13 @@ async fn status() -> Json<Value> {
         dev.device_name.trim().to_string()
     };
     let nd = s.net_difficulty;
+    // Copy what the response needs, then release the runtime lock before
+    // any flash/file reads so a slow filesystem cannot stall other requests.
+    let profile = s.profile_name.clone();
+    let sched_active = s.active_sched.clone();
+    let block_height = s.block_height;
+    let timezone = s.scheds[3].timezone.clone();
+    drop(s);
     let sources: Vec<Value> = tel.sources.iter().map(|x| json!({"name": x.name, "url": x.url, "connected": x.connected, "weight": x.weight, "accepted": x.accepted, "rejected": x.rejected})).collect();
     #[cfg(feature = "nano3s")]
     let chips_json: Value = serde_json::to_value(
@@ -221,6 +267,13 @@ async fn status() -> Json<Value> {
     .unwrap_or_else(|_| json!([]));
     #[cfg(not(feature = "nano3s"))]
     let chips_json: Value = json!([]);
+    // Top-100 lists are only needed by the Best tab (GET /best).
+    // Leaving them out keeps the 2 s status poll small.
+    let mut best_summary = stats::snapshot();
+    if let Some(o) = best_summary.as_object_mut() {
+        o.remove("top");
+        o.remove("session_top");
+    }
     Json(json!({
         "ok": true,
         "version": VERSION,
@@ -249,10 +302,10 @@ async fn status() -> Json<Value> {
         "active_coin": coin,
         "slots": slots,
         "sources": sources,
-        "profile": s.profile_name,
-        "sched_active": s.active_sched,
+        "profile": profile,
+        "sched_active": sched_active,
         "network_difficulty": nd,
-        "block_height": s.block_height,
+        "block_height": block_height,
         "odds_day_one_in": nd.map(|d| stats::one_in_per_day(ths * 1e12, d)),
         "odds": nd.map(|d| json!({
             "hour": stats::odds(ths * 1e12, d, 3600.0),
@@ -261,11 +314,11 @@ async fn status() -> Json<Value> {
             "month": stats::odds(ths * 1e12, d, 2592000.0),
             "year": stats::odds(ths * 1e12, d, 31557600.0),
         })),
-        "best": stats::snapshot(),
+        "best": best_summary,
         "blocks": store::load_blocks(),
         "lcd_page": std::fs::read_to_string("/tmp/fb_page").unwrap_or_default().trim().to_string(),
         "time_unix": runtime::unix_now(),
-        "timezone": s.scheds[3].timezone,
+        "timezone": timezone,
     }))
 }
 
@@ -654,7 +707,7 @@ async fn github_releases(Query(q): Query<ReleasesQ>) -> ApiResult {
     let include_pre = q.prerelease.unwrap_or(false);
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
-        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.7")
+        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.8")
         .build()
         .map_err(oops)?;
     let resp = client
@@ -726,7 +779,7 @@ async fn github_install(Json(req): Json<GithubInstallReq>) -> ApiResult {
     tokio::spawn(async move {
         let client = match reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(300))
-            .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.7")
+            .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.8")
             .build()
         {
             Ok(c) => c,

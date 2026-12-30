@@ -1797,6 +1797,8 @@ fn write_tuning_conf_to(path: &std::path::Path, cfg: &PersistedTuning) {
     if let Err(e) = res {
         let _ = std::fs::remove_file(&tmp_path);
         eprintln!("[nano3s] failed to write {}: {e}", path.display());
+    } else if path == std::path::Path::new(TUNING_CONF_PATH) {
+        cache_saved_fan_target(cfg.auto_fan_target_c);
     }
 }
 
@@ -2242,8 +2244,29 @@ pub(crate) fn save_chip_fan_target(c: f32) -> std::io::Result<()> {
 /// Chip-temp target saved in `tuning.conf` (`auto_fan_target_c`), read fresh
 /// from flash so the API can report it straight after a save, before the
 /// worker loop has applied it, and while AutoTune is off.
+/// In-memory copy of the saved chip-temp target, so status reads never touch
+/// flash or wait on `TUNING_CONF_LOCK` (which a save holds across its fsync).
+static SAVED_FAN_TARGET_CACHE: std::sync::Mutex<Option<Option<f32>>> = std::sync::Mutex::new(None);
+
 pub(crate) fn persisted_auto_fan_target_c() -> Option<f32> {
-    load_tuning().auto_fan_target_c
+    {
+        let cache = SAVED_FAN_TARGET_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(v) = *cache {
+            return v;
+        }
+    }
+    // First read only. Take TUNING_CONF_LOCK before the cache lock, the same
+    // order a writer uses, so a concurrent save cannot deadlock with this.
+    let _guard = TUNING_CONF_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = SAVED_FAN_TARGET_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.is_none() {
+        *cache = Some(load_tuning_from(std::path::Path::new(TUNING_CONF_PATH)).auto_fan_target_c);
+    }
+    cache.flatten()
+}
+
+fn cache_saved_fan_target(c: Option<f32>) {
+    *SAVED_FAN_TARGET_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(c);
 }
 
 /// Sends a harness directive from a background thread so an API request
@@ -5191,7 +5214,6 @@ mod tests {
         let _ = std::fs::remove_dir(&tmp_dir);
     }
 
-    #[test]
     #[test]
     fn chip_temp_target_55_persists_and_is_read_back_from_tuning_conf() {
         let tmp_dir = std::env::temp_dir().join(format!("nano3s_fan_target_test_{}", std::process::id()));
