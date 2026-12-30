@@ -234,7 +234,7 @@ pub struct AutoTuneRequest {
     #[serde(default, deserialize_with = "present_or_null")]
     #[schema(value_type = Option<TuneProfile>)]
     pub profile: Option<Option<TuneProfile>>,
-    /// Hottest-chip temperature (60..88 C) the fan loop holds while AutoTune
+    /// Hottest-chip temperature (45..92 C) the fan loop holds while AutoTune
     /// is on. Default: the profile's temp cap minus 5 C. Persisted.
     #[serde(default)]
     pub chip_temp_target_c: Option<f32>,
@@ -262,10 +262,10 @@ fn present_or_null<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Opti
 }
 
 /// Fan-target range accepted by the API.
-pub(crate) const FAN_TARGET_RANGE_C: std::ops::RangeInclusive<f32> = 60.0..=92.0;
+pub(crate) const FAN_TARGET_RANGE_C: std::ops::RangeInclusive<f32> = 45.0..=92.0;
 
 impl AutoTuneRequest {
-    /// `Err` (-> 400) when `chip_temp_target_c` is outside 60..88 or a
+    /// `Err` (-> 400) when `chip_temp_target_c` is outside 45..92 or a
     /// target is outside [`valid_target`]'s range.
     pub(crate) fn validate(&self) -> Result<(), ()> {
         if self.target.is_some_and(|t| !valid_target(t)) {
@@ -324,6 +324,9 @@ pub struct AutoTuneStatus {
     pub fan_duty_percent: Option<u8>,
     /// Hottest-chip temperature the fan loop is holding.
     pub fan_target_c: Option<f32>,
+    /// Target saved by the owner, before the thermal cap - 2 C safety limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fan_target_saved_c: Option<f32>,
     pub averaging_progress: Option<AveragingProgress>,
     /// Whole-board watts the tuner may draw continuously (PSU-derived).
     pub continuous_ceiling_w: Option<f32>,
@@ -532,7 +535,7 @@ const TEMP_PLAUSIBLE_MAX_C: f32 = 150.0;
 /// Balanced cap - 2 C (capped at 90 C).
 pub(crate) fn default_fan_target_c(profile: Option<TuneProfile>, cap: f32) -> f32 {
     // beta.4 (NANO-08 / NANO-12): preferred chip temperature is about 60 C.
-    // Saved owner fan targets (60..92 C) still win over this default.
+    // Saved owner fan targets (45..92 C) still win over this default.
     let _ = profile;
     60.0f32.min(cap - 2.0)
 }
@@ -584,6 +587,37 @@ impl FanState {
         let duty = current.map_or(100.0, |d| (d as f32).clamp(FAN_DUTY_MIN, 100.0));
         Self { duty, ..Self::default() }
     }
+}
+
+
+/// Linear interpolation of a saved fan curve. Below/above the end points the
+/// nearest end duty is used. Rounds upward so the result never falls below it.
+pub(crate) fn interpolate_fan_curve(points: &[(f64, f64)], temp: f32) -> Option<u8> {
+    if !temp.is_finite() {
+        return None;
+    }
+    let mut p: Vec<(f64, f64)> = points.iter().copied()
+        .filter(|(t, d)| t.is_finite() && d.is_finite())
+        .collect();
+    if p.len() < 2 {
+        return None;
+    }
+    p.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let t = temp as f64;
+    let last = p.len() - 1;
+    let mut duty = if t <= p[0].0 { p[0].1 } else { p[last].1 };
+    if t > p[0].0 && t < p[last].0 {
+        for w in p.windows(2) {
+            if t >= w[0].0 && t <= w[1].0 && w[1].0 > w[0].0 {
+                duty = w[0].1 + (w[1].1 - w[0].1) * (t - w[0].0) / (w[1].0 - w[0].0);
+                // Continue to later points if the next segment starts at the same temperature.
+                if t < w[1].0 {
+                    break;
+                }
+            }
+        }
+    }
+    Some((duty.clamp(0.0, 100.0) - 1e-9).ceil().max(0.0) as u8)
 }
 
 fn plausible(temp: Option<f32>) -> Option<f32> {
@@ -951,6 +985,7 @@ pub(crate) struct AutoTune {
     continuous_ceiling_w: Option<f32>,
     fan: FanState,
     fan_target_override: Option<f32>,
+    auto_fan_curve: Vec<(f64, f64)>,
     fan_force_pending: bool,
     fan_restore_pending: bool,
     manual_fan_duty: Option<u8>,
@@ -978,6 +1013,7 @@ impl AutoTune {
             continuous_ceiling_w: None,
             fan: FanState::default(),
             fan_target_override: None,
+            auto_fan_curve: Vec::new(),
             fan_force_pending: false,
             fan_restore_pending: false,
             manual_fan_duty: None,
@@ -1110,7 +1146,38 @@ impl AutoTune {
             return None;
         }
         let target = self.fan_target_c();
-        fan_step(&mut self.fan, temp_max_c, cap, target, force).map(AutoTuneCmd::FanManual)
+        if self.auto_fan_curve.len() < 2 {
+            return fan_step(&mut self.fan, temp_max_c, cap, target, force).map(AutoTuneCmd::FanManual);
+        }
+        // Keep the thermostat's own state independent of the curve floor.
+        let previous = self.fan.sent;
+        let _ = fan_step(&mut self.fan, temp_max_c, cap, target, force);
+        let t = plausible(temp_max_c);
+        let mut d = self.fan.duty_percent();
+        if self.fan.hold_full || t.is_none_or(|t| t as f64 >= BACKSTOP_TEMP_C) {
+            d = 100;
+        } else if let Some(floor) = t.and_then(|t| interpolate_fan_curve(&self.auto_fan_curve, t)) {
+            d = d.max(floor);
+        }
+        let below_floor = match (previous, t) {
+            (Some(sent), Some(t)) => interpolate_fan_curve(&self.auto_fan_curve, t)
+                .is_some_and(|floor| sent < floor),
+            _ => false,
+        };
+        let send = match previous {
+            None => true,
+            Some(sent) => (d == 100 && sent != 100) || d.abs_diff(sent) >= FAN_MIN_WRITE_DELTA || below_floor,
+        };
+        self.fan.sent = if send { Some(d) } else { previous };
+        send.then_some(AutoTuneCmd::FanManual(d))
+    }
+
+    /// Sets the curve used as an Auto-mode minimum. Empty means Ignore.
+    pub(crate) fn set_auto_fan_curve(&mut self, curve: Vec<(f64, f64)>) {
+        if self.auto_fan_curve != curve {
+            self.auto_fan_curve = curve;
+            self.fan.sent = None;
+        }
     }
 
     /// The running choice's search memory (see [`SearchMemory`]).
@@ -1288,6 +1355,7 @@ impl AutoTune {
             setpoint,
             fan_duty_percent: self.choice.and(self.fan.sent),
             fan_target_c: self.choice.map(|_| self.fan_target_c()),
+            fan_target_saved_c: self.fan_target_override,
             averaging_progress: self.choice.map(|_| {
                 let (ticks, needed) = self.tuner.averaging_progress();
                 AveragingProgress { ticks, needed }
@@ -1412,7 +1480,7 @@ mod tests {
         let r: AutoTuneRequest = serde_json::from_str(r#"{"chip_temp_target_c":75}"#).unwrap();
         assert_eq!(r.profile_change(), None);
         assert!(r.validate().is_ok());
-        for bad in ["59.9", "92.1", "0", "200"] {
+        for bad in ["44.9", "92.1", "0", "200"] {
             let r: AutoTuneRequest =
                 serde_json::from_str(&format!(r#"{{"chip_temp_target_c":{bad}}}"#)).unwrap();
             assert!(r.validate().is_err(), "{bad}");
@@ -2114,4 +2182,88 @@ mod tests {
         }
         assert_eq!(reverted, Some(3626));
     }
+
+    #[test]
+    fn chip_temp_target_accepts_45_to_92_and_keeps_cap_margin() {
+        let mut o = AutoTune::new();
+        o.enable(TuneProfile::Efficient);
+        for good in [45.0_f32, 55.0, 60.0, 92.0] {
+            let r: AutoTuneRequest =
+                serde_json::from_str(&format!(r#"{{"chip_temp_target_c":{good}}}"#)).unwrap();
+            assert!(r.validate().is_ok(), "{good}");
+            assert!(parse_auto_tune_directive(&format!("keep;fan={good}")).is_ok());
+            o.set_fan_target(Some(good));
+            assert_eq!(o.fan_target_c(), good.min(o.temp_cap_c() - 2.0));
+        }
+        for bad in [44.9_f32, 40.0, 92.1, f32::NAN, f32::INFINITY] {
+            assert!(!FAN_TARGET_RANGE_C.contains(&bad));
+        }
+        assert!(parse_auto_tune_directive("keep;fan=44.9").is_err());
+        o.set_fan_target(Some(55.0));
+        assert_eq!(o.fan_target_c(), 55.0);
+    }
+
+    #[test]
+    fn fan_curve_interpolation_clamps_endpoints() {
+        let c = [(60.0, 100.0), (40.0, 20.0), (50.0, 60.0)];
+        assert_eq!(interpolate_fan_curve(&c, 20.0), Some(20));
+        assert_eq!(interpolate_fan_curve(&c, 40.0), Some(20));
+        assert_eq!(interpolate_fan_curve(&c, 45.0), Some(40));
+        assert_eq!(interpolate_fan_curve(&c, 50.0), Some(60));
+        assert_eq!(interpolate_fan_curve(&c, 55.0), Some(80));
+        assert_eq!(interpolate_fan_curve(&c, 80.0), Some(100));
+        assert_eq!(interpolate_fan_curve(&[], 50.0), None);
+        assert_eq!(interpolate_fan_curve(&c, f32::NAN), None);
+    }
+
+    #[test]
+    fn auto_fan_uses_curve_as_floor_unless_ignored() {
+        let mut o = AutoTune::new();
+        assert_eq!(o.fan_tick(Some(50.0)), None);
+        o.enable(TuneProfile::Efficient);
+        o.set_fan_target(Some(65.0));
+        o.fan = FanState::starting_at(Some(20));
+        o.set_auto_fan_curve(vec![(40.0, 40.0), (60.0, 80.0)]);
+        assert_eq!(o.fan_tick(Some(50.0)), Some(AutoTuneCmd::FanManual(60)));
+        assert_eq!(o.fan_tick(Some(50.0)), None);
+
+        // Ignore restores the thermostat-only duty.
+        o.set_auto_fan_curve(Vec::new());
+        assert_eq!(o.fan_tick(Some(50.0)), Some(AutoTuneCmd::FanManual(20)));
+
+        // A lower curve never reduces the thermostat duty.
+        o.set_auto_fan_curve(vec![(40.0, 0.0), (80.0, 10.0)]);
+        o.fan = FanState::starting_at(Some(70));
+        o.fan.prev_temp = Some(65.0);
+        assert_eq!(o.fan_tick(Some(65.0)), Some(AutoTuneCmd::FanManual(70)));
+
+        // Disabled AutoTune leaves the harness alone.
+        let mut off = AutoTune::new();
+        off.set_auto_fan_curve(vec![(40.0, 50.0), (80.0, 90.0)]);
+        assert_eq!(off.fan_tick(Some(50.0)), None);
+
+        // Manual fan mode is unchanged.
+        o.set_auto_fan_curve(vec![(40.0, 80.0), (80.0, 90.0)]);
+        o.set_manual_fan(Some(30));
+        assert!(matches!(o.fan_tick(Some(50.0)), None | Some(AutoTuneCmd::FanManual(30))));
+    }
+
+    #[test]
+    fn auto_fan_curve_floor_never_overrides_emergency_cooling() {
+        let low = vec![(20.0, 10.0), (120.0, 20.0)];
+        for temp in [None, Some(0.0), Some(f32::NAN), Some(97.0), Some(100.0)] {
+            let mut o = AutoTune::new();
+            o.enable(TuneProfile::Efficient);
+            o.set_auto_fan_curve(low.clone());
+            assert_eq!(o.fan_tick(temp), Some(AutoTuneCmd::FanManual(100)), "{temp:?}");
+        }
+        let mut o = AutoTune::new();
+        o.enable(TuneProfile::Efficient);
+        o.set_auto_fan_curve(low);
+        o.fan_force_pending = true;
+        assert_eq!(o.fan_tick(Some(65.0)), Some(AutoTuneCmd::FanManual(100)));
+        assert_eq!(o.fan_tick(Some(77.0)), None);
+        assert_eq!(o.fan.sent, Some(100));
+    }
+
 }

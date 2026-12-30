@@ -110,7 +110,7 @@ async fn serve_auth_js() -> impl IntoResponse {
     (
         [
             (axum::http::header::CONTENT_TYPE, "application/javascript"),
-            (axum::http::header::CACHE_CONTROL, "no-store"),
+            (axum::http::header::CACHE_CONTROL, "no-cache, no-store, must-revalidate"),
         ],
         AUTH_JS,
     )
@@ -118,7 +118,7 @@ async fn serve_auth_js() -> impl IntoResponse {
 
 pub(crate) async fn serve_page() -> impl IntoResponse {
     (
-        [(axum::http::header::CACHE_CONTROL, "no-store, no-cache, must-revalidate")],
+        [(axum::http::header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")],
         Html(DASHBOARD_HTML),
     )
 }
@@ -162,23 +162,23 @@ async fn launch_doom() -> Json<Value> {
 }
 
 async fn serve_info_page() -> impl IntoResponse {
-    Html(INFO_HTML)
+    ([(axum::http::header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")], Html(INFO_HTML))
 }
 
 async fn serve_led_page() -> impl IntoResponse {
-    Html(LED_HTML)
+    ([(axum::http::header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")], Html(LED_HTML))
 }
 
 async fn serve_pool_page() -> impl IntoResponse {
-    Html(POOL_HTML)
+    ([(axum::http::header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")], Html(POOL_HTML))
 }
 
 async fn serve_tuning_page() -> impl IntoResponse {
-    Html(TUNING_HTML)
+    ([(axum::http::header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")], Html(TUNING_HTML))
 }
 
 async fn serve_firmware_page() -> impl IntoResponse {
-    Html(FIRMWARE_HTML)
+    ([(axum::http::header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")], Html(FIRMWARE_HTML))
 }
 
 /// Per-chip and chain-wide detail from the latest `IPC_MSG_STATUS`.
@@ -498,5 +498,25 @@ mod tests {
         assert_eq!(fmt_uptime(45), "0m 45s");
         assert_eq!(fmt_uptime(3661), "1h 1m");
         assert_eq!(fmt_uptime(90000), "1d 1h 0m");
+    }
+}
+
+#[cfg(test)]
+mod hcukos_cache_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn hcukos_pages_and_scripts_disable_caching() {
+        let pages = [
+            crate::hcukos::web::index().await.into_response(),
+            serve_page().await.into_response(),
+            serve_auth_js().await.into_response(),
+        ];
+        for page in pages {
+            assert_eq!(
+                page.headers().get(axum::http::header::CACHE_CONTROL).unwrap(),
+                "no-cache, no-store, must-revalidate"
+            );
+        }
     }
 }

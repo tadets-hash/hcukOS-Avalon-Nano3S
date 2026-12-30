@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{cgminer, pools::PoolSet, runtime, sched, stats, store};
 
-pub const VERSION: &str = "0.1.0-beta.5";
+pub const VERSION: &str = "0.1.0-beta.6";
 const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/tadets-hash/hcukOS-Avalon-Nano3S/releases";
 const GITHUB_DOWNLOAD_PREFIX: &str = "https://github.com/tadets-hash/hcukOS-Avalon-Nano3S/releases/download/";
 const INDEX_HTML: &str = include_str!("../../assets/hcukos.html");
@@ -51,6 +51,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/api/v0/hcukos/blocks/{id}/check", post(check_block))
         .route("/api/v0/hcukos/backup", get(export_backup).put(import_backup))
         .route("/api/v0/hcukos/device", get(get_device).put(put_device))
+        .route("/api/v0/hcukos/fan-curve-auto", get(get_fan_curve_auto).put(put_fan_curve_auto))
         .route("/api/v0/hcukos/ota/github/releases", get(github_releases))
         .route("/api/v0/hcukos/ota/github/install", post(github_install))
         .route("/api/v0/hcukos/ota/github/status", get(github_status))
@@ -64,8 +65,19 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/mujina", get(mujina_page))
 }
 
+fn boot_session() -> &'static str {
+    static SESSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SESSION.get_or_init(|| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        format!("{}-{}", std::process::id(), now)
+    })
+}
+
 pub async fn index() -> impl IntoResponse {
-    ([(header::CACHE_CONTROL, "no-store")], Html(INDEX_HTML))
+    ([(header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")], Html(INDEX_HTML))
 }
 
 /// The original Mujina dashboard stays reachable for advanced settings.
@@ -212,6 +224,7 @@ async fn status() -> Json<Value> {
     Json(json!({
         "ok": true,
         "version": VERSION,
+        "boot_session": boot_session(),
         "device_name": dev_name,
         "hostname": sys_host,
         "ip": runtime::ip_address(),
@@ -566,10 +579,39 @@ async fn get_device() -> Json<Value> {
     }))
 }
 
-async fn put_device(Json(mut d): Json<store::DeviceSettings>) -> ApiResult {
-    d.device_name = d.device_name.trim().to_string();
+static DEVICE_SETTINGS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+async fn get_fan_curve_auto() -> Json<Value> {
+    Json(json!({"ok": true, "fan_curve_auto": store::load_device().fan_curve_auto}))
+}
+
+async fn put_fan_curve_auto(Json(v): Json<Value>) -> ApiResult {
+    let mode = v.get("fan_curve_auto").and_then(Value::as_str).unwrap_or("");
+    if !["floor", "ignore"].contains(&mode) {
+        return Err(bad("fan_curve_auto must be floor or ignore"));
+    }
+    let _guard = DEVICE_SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut d = store::load_device();
+    d.fan_curve_auto = mode.to_string();
     d.validate().map_err(bad)?;
     store::save_device(&d).map_err(oops)?;
+    runtime::write_status_file();
+    Ok(Json(json!({"ok": true, "fan_curve_auto": d.fan_curve_auto})))
+}
+
+async fn put_device(Json(v): Json<Value>) -> ApiResult {
+    let mut d: store::DeviceSettings = serde_json::from_value(v.clone())
+        .map_err(|e| bad(format!("invalid device settings: {e}")))?;
+    {
+        let _guard = DEVICE_SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Other settings pages omit this field; keep the saved fan-curve mode.
+        if v.get("fan_curve_auto").is_none() {
+            d.fan_curve_auto = store::load_device().fan_curve_auto;
+        }
+        d.device_name = d.device_name.trim().to_string();
+        d.validate().map_err(bad)?;
+        store::save_device(&d).map_err(oops)?;
+    }
     let host = store::sanitize_hostname(&d.device_name);
     if !host.is_empty() {
         let _ = std::fs::write("/proc/sys/kernel/hostname", &host);
@@ -612,7 +654,7 @@ async fn github_releases(Query(q): Query<ReleasesQ>) -> ApiResult {
     let include_pre = q.prerelease.unwrap_or(false);
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
-        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.5")
+        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.6")
         .build()
         .map_err(oops)?;
     let resp = client
@@ -684,7 +726,7 @@ async fn github_install(Json(req): Json<GithubInstallReq>) -> ApiResult {
     tokio::spawn(async move {
         let client = match reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(300))
-            .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.5")
+            .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.6")
             .build()
         {
             Ok(c) => c,

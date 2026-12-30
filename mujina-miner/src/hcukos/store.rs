@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{pools::PoolSet, sched::Timetable};
 
-pub const VERSION: &str = "v0.1.0-beta.5";
+pub const VERSION: &str = "v0.1.0-beta.6";
 pub const CREDIT: &str = "Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot";
 
 pub fn dir() -> PathBuf {
@@ -302,6 +302,7 @@ pub const BEST_ALERT_DURATIONS: [u32; 4] = [0, 15, 60, 300];
 pub const HEADER_LOGO_MODES: [&str; 3] = ["default", "custom", "hidden"];
 
 fn default_graph_scale() -> u16 { 8 }
+fn default_fan_curve_auto() -> String { "floor".into() }
 fn default_header_logo_mode() -> String { "default".into() }
 
 /// Unified device name, custom pool-wallet link overrides, celebration styles,
@@ -325,6 +326,10 @@ pub struct DeviceSettings {
     /// Web header logo mode: "default" | "custom" | "hidden".
     #[serde(default = "default_header_logo_mode")]
     pub header_logo_mode: String,
+    /// Fan curve in Auto mode: "floor" (default) uses the saved curve as a
+    /// minimum fan duty; "ignore" lets the chip-temperature thermostat run alone.
+    #[serde(default = "default_fan_curve_auto")]
+    pub fan_curve_auto: String,
 }
 
 impl Default for DeviceSettings {
@@ -338,6 +343,7 @@ impl Default for DeviceSettings {
             show_chip_grid: true,
             best_alert_sec: 0,
             header_logo_mode: "default".into(),
+            fan_curve_auto: default_fan_curve_auto(),
         }
     }
 }
@@ -361,6 +367,9 @@ impl DeviceSettings {
         }
         if !BEST_ALERT_DURATIONS.contains(&self.best_alert_sec) {
             return Err(format!("best_alert_sec must be 0, 15, 60 or 300"));
+        }
+        if !["floor", "ignore"].contains(&self.fan_curve_auto.as_str()) {
+            return Err("fan_curve_auto must be floor or ignore".into());
         }
         if !HEADER_LOGO_MODES.contains(&self.header_logo_mode.as_str()) {
             return Err(format!("unknown header_logo_mode {:?}", self.header_logo_mode));
@@ -481,6 +490,14 @@ pub fn export_backup() -> BackupDoc {
         if let Some(v) = read_json::<serde_json::Value>(f) {
             files.insert(f.to_string(), v);
         }
+    }
+    // Always include device settings so a backup records the Auto fan-curve
+    // mode even on a miner that has only ever used the defaults.
+    let device = read_json::<DeviceSettings>(DEVICE_FILE).unwrap_or_default();
+    if (!files.contains_key(DEVICE_FILE) || read_json::<DeviceSettings>(DEVICE_FILE).is_some())
+        && let Ok(v) = serde_json::to_value(device)
+    {
+        files.insert(DEVICE_FILE.to_string(), v);
     }
     let logo = std::fs::read(path(LOGO_RAW)).ok().map(|b| b64_encode(&b));
     let header_logo = std::fs::read(path(HEADER_LOGO_FILE)).ok().map(|b| b64_encode(&b));
@@ -605,6 +622,20 @@ mod tests {
         let mut bad = d.clone();
         bad.best_celebration = "laser_beams".into();
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn fan_curve_auto_setting_defaults_and_validates() {
+        let old: DeviceSettings = serde_json::from_str(r#"{"device_name":"Iota"}"#).unwrap();
+        assert_eq!(old.fan_curve_auto, "floor");
+        let mut d = DeviceSettings::default();
+        assert_eq!(d.fan_curve_auto, "floor");
+        d.fan_curve_auto = "ignore".into();
+        assert!(d.validate().is_ok());
+        let j = serde_json::to_string(&d).unwrap();
+        assert_eq!(serde_json::from_str::<DeviceSettings>(&j).unwrap(), d);
+        d.fan_curve_auto = "bad".into();
+        assert!(d.validate().is_err());
     }
 
     #[test]

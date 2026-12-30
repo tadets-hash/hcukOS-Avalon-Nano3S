@@ -707,7 +707,7 @@ async fn get_board_auto_tune(
     request_body = AutoTuneRequest,
     responses(
         (status = OK, description = "AutoTune directive queued"),
-        (status = BAD_REQUEST, description = "chip_temp_target_c outside 60..88, or target outside 20..140 W / 0.5..12 TH/s"),
+        (status = BAD_REQUEST, description = "chip_temp_target_c outside 45..92, or target outside 20..140 W / 0.5..12 TH/s"),
         (status = NOT_FOUND, description = "Board not found"),
         (status = NOT_IMPLEMENTED, description = "This build's board driver doesn't support AutoTune"),
     ),
@@ -801,7 +801,7 @@ async fn get_board_tuner(
     request_body = AutoTuneRequest,
     responses(
         (status = OK, description = "Tuner directive queued"),
-        (status = BAD_REQUEST, description = "chip_temp_target_c outside 60..88, or target outside 20..140 W / 0.5..12 TH/s"),
+        (status = BAD_REQUEST, description = "chip_temp_target_c outside 45..92, or target outside 20..140 W / 0.5..12 TH/s"),
         (status = NOT_FOUND, description = "Board not found"),
         (status = NOT_IMPLEMENTED, description = "This build's board driver doesn't support AutoTune"),
     ),
@@ -923,7 +923,7 @@ async fn patch_board_fan(
         return Err(StatusCode::BAD_REQUEST);
     }
     if let Some(t) = req.chip_temp_target_c
-        && !(40.0..=88.0).contains(&t)
+        && !(45.0..=92.0).contains(&t)
     {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -947,12 +947,22 @@ async fn patch_board_fan(
                 req.mode.clone().unwrap_or_default(),
                 pct.map(|p| p.to_string()).unwrap_or_default(),
             ];
-            crate::board::nano3s::write_fan_control_command(&format!("fan:{}", fields.join(",")))
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            let tuner_target = req.chip_temp_target_c.is_some()
+                && req.mode.as_deref() == Some("auto")
+                && crate::board::nano3s_auto_tune::read_status().enabled;
+            if !tuner_target {
+                crate::board::nano3s::write_fan_control_command(&format!("fan:{}", fields.join(",")))
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            }
         }
         if let Some(t) = req.chip_temp_target_c {
-            crate::board::nano3s::write_fan_control_command(&format!("fan_chip_temp_target:{t}"))
+            crate::board::nano3s::save_chip_fan_target(t as f32)
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            if !crate::board::nano3s_auto_tune::read_status().enabled {
+                // AutoTune is off: the harness thermostat owns the fan.
+                crate::board::nano3s::write_fan_control_command(&format!("fan_chip_temp_target:{t}"))
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            }
         }
         Ok(StatusCode::OK)
     }
@@ -3010,6 +3020,26 @@ mod tests {
         assert_eq!(json["url"], "stratum+tcp://a.example:3333");
         assert!(json.get("password").is_none());
         assert_eq!(json["password_set"], true);
+
+        {
+            use crate::hcukos::store;
+            let mut dev = store::load_device();
+            dev.fan_curve_auto = "ignore".into();
+            store::save_device(&dev).unwrap();
+            let backup = store::export_backup();
+            let encoded = serde_json::to_string(&backup).unwrap();
+            let restored: store::BackupDoc = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(restored.files[store::DEVICE_FILE]["fan_curve_auto"], "ignore");
+            dev.fan_curve_auto = "floor".into();
+            store::save_device(&dev).unwrap();
+            store::import_backup(&restored).unwrap();
+            assert_eq!(store::load_device().fan_curve_auto, "ignore");
+
+            let mut legacy = store::export_backup();
+            legacy.files.get_mut(store::DEVICE_FILE).unwrap().as_object_mut().unwrap().remove("fan_curve_auto");
+            store::import_backup(&legacy).unwrap();
+            assert_eq!(store::load_device().fan_curve_auto, "floor");
+        }
 
         unsafe { std::env::remove_var("MUJINA_USERCONFIG") };
         let _ = std::fs::remove_dir_all(&dir);

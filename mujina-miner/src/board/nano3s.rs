@@ -1428,6 +1428,8 @@ const HARNESS_CONTROL_FILE: &str = "/tmp/harness_control";
 static HARNESS_CTRL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static FAN_CURVE_PENDING_UNTIL: std::sync::Mutex<Option<std::time::Instant>> =
     std::sync::Mutex::new(None);
+static LAST_AUTO_FAN: std::sync::Mutex<Option<u8>> = std::sync::Mutex::new(None);
+static DEFERRED_AUTO_FAN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 fn write_harness_control(cmd: &str) {
     let _guard = HARNESS_CTRL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1437,11 +1439,35 @@ fn write_harness_control(cmd: &str) {
     if cmd.starts_with("fan:manual,") && cmd != "fan:manual,100" {
         if let Some(until) = *FAN_CURVE_PENDING_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) {
             if std::time::Instant::now() < until {
+                *DEFERRED_AUTO_FAN.lock().unwrap_or_else(|e| e.into_inner()) = Some(cmd.to_string());
                 return;
             }
         }
     }
+    if cmd.starts_with("fan:") {
+        *DEFERRED_AUTO_FAN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *LAST_AUTO_FAN.lock().unwrap_or_else(|e| e.into_inner()) =
+            cmd.strip_prefix("fan:manual,").and_then(|d| d.parse().ok());
+    }
     if let Err(e) = std::fs::write(HARNESS_CONTROL_FILE, cmd) {
+        eprintln!("[nano3s] failed to write {HARNESS_CONTROL_FILE}: {e}");
+    }
+}
+
+/// Re-send a fan duty that was deferred while the harness consumed a saved
+/// curve. After a curve save, Auto mode also re-asserts its combined duty so
+/// the saved curve cannot hand fan ownership to the harness.
+fn flush_deferred_auto_fan() {
+    let _guard = HARNESS_CTRL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(until) = *FAN_CURVE_PENDING_UNTIL.lock().unwrap_or_else(|e| e.into_inner())
+        && std::time::Instant::now() < until
+    {
+        return;
+    }
+    let deferred = DEFERRED_AUTO_FAN.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(cmd) = deferred
+        && let Err(e) = std::fs::write(HARNESS_CONTROL_FILE, cmd)
+    {
         eprintln!("[nano3s] failed to write {HARNESS_CONTROL_FILE}: {e}");
     }
 }
@@ -2110,7 +2136,11 @@ pub(crate) fn write_pause_command(pause: bool) -> std::io::Result<()> {
 static MANUAL_FAN_DUTY: std::sync::Mutex<Option<u8>> = std::sync::Mutex::new(None);
 
 pub(crate) fn write_fan_control_command(cmd: &str) -> std::io::Result<()> {
+    let guard = HARNESS_CTRL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    *DEFERRED_AUTO_FAN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *LAST_AUTO_FAN.lock().unwrap_or_else(|e| e.into_inner()) = None;
     std::fs::write(HARNESS_CONTROL_FILE, cmd)?;
+    drop(guard);
     if let Some(ov) = auto_tune::parse_fan_control_override(cmd) {
         *MANUAL_FAN_DUTY.lock().unwrap_or_else(|e| e.into_inner()) = ov;
     }
@@ -2170,7 +2200,50 @@ pub(crate) fn write_fan_curve_command(points: &[(f64, f64)]) -> std::io::Result<
     *FAN_CURVE_PENDING_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) =
         Some(std::time::Instant::now() + std::time::Duration::from_millis(1500));
     let _ = std::fs::write(HARNESS_CONTROL_FILE, format!("fancurve:{body}"));
+    let status = auto_tune::read_status();
+    if status.enabled && MANUAL_FAN_DUTY.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+        let last = *LAST_AUTO_FAN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut deferred = DEFERRED_AUTO_FAN.lock().unwrap_or_else(|e| e.into_inner());
+        if deferred.is_none() && let Some(d) = last {
+            *deferred = Some(format!("fan:manual,{d}"));
+        }
+    }
     Ok(())
+}
+
+/// Target requested by PATCH /boards/{name}/fan, delivered to the worker
+/// without touching either single-slot control file.
+static PENDING_FAN_TARGET: std::sync::Mutex<Option<f32>> = std::sync::Mutex::new(None);
+
+pub(crate) fn save_chip_fan_target(c: f32) -> std::io::Result<()> {
+    if !auto_tune::FAN_TARGET_RANGE_C.contains(&c) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "chip-temp target must be 45–92 °C"));
+    }
+    let mut pending = PENDING_FAN_TARGET.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let _guard = TUNING_CONF_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let path = std::path::Path::new(TUNING_CONF_PATH);
+        let mut cfg = load_tuning_from(path);
+        cfg.auto_fan_target_c = Some(c);
+        write_tuning_conf_to(path, &cfg);
+        if load_tuning_from(path).auto_fan_target_c != Some(c) {
+            return Err(std::io::Error::other("chip-temp target could not be saved"));
+        }
+    }
+    *MANUAL_FAN_DUTY.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *pending = Some(c);
+    Ok(())
+}
+
+fn apply_pending_fan_target(auto_tuner: &mut AutoTune) {
+    let pending = PENDING_FAN_TARGET.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(c) = pending {
+        let _ = auto_tuner.set_manual_fan(None);
+        auto_tuner.set_fan_target(Some(c));
+        auto_tuner.invalidate_fan_cache();
+        auto_tuner.publish(None);
+        eprintln!("[nano3s] auto-tune: chip-temp fan target {c} C");
+    }
 }
 
 /// Reads the currently persisted fan curve from `fan_curve.conf`.
@@ -3865,7 +3938,9 @@ fn run_worker(
             _ => {}
         }
 
+        apply_pending_fan_target(&mut auto_tuner);
         sync_manual_fan_with_tuner(&mut auto_tuner);
+        flush_deferred_auto_fan();
 
         // Drain pending commands (non-blocking).
         loop {
@@ -4479,6 +4554,12 @@ fn run_worker(
                     let mut cmds = cmds;
                     sync_manual_fan_with_tuner(&mut auto_tuner);
                     let fan_temp = Some(st.temp_max).filter(|t| *t > 0.0);
+                    let floor_curve = if crate::hcukos::store::load_device().fan_curve_auto == "ignore" {
+                        Vec::new()
+                    } else {
+                        read_fan_curve()
+                    };
+                    auto_tuner.set_auto_fan_curve(floor_curve);
                     cmds.extend(auto_tuner.fan_tick(fan_temp));
                     for cmd in cmds {
                         match cmd {
