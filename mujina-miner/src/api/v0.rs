@@ -1056,9 +1056,17 @@ async fn patch_board_fan_curve(
         let points: Vec<(f64, f64)> = req.points.iter().map(|p| (p.temp_c, p.duty_pct)).collect();
         crate::board::nano3s::write_fan_curve_command(&points)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let mut sorted = req.points;
-        sorted.sort_by(|a, b| a.temp_c.total_cmp(&b.temp_c));
-        Ok(Json(FanCurveResponse { points: sorted }))
+        let readback: Vec<FanCurvePoint> = crate::board::nano3s::read_fan_curve()
+            .into_iter()
+            .map(|(temp_c, duty_pct)| FanCurvePoint { temp_c, duty_pct })
+            .collect();
+        if !readback.is_empty() {
+            Ok(Json(FanCurveResponse { points: readback }))
+        } else {
+            let mut sorted = req.points;
+            sorted.sort_by(|a, b| a.temp_c.total_cmp(&b.temp_c));
+            Ok(Json(FanCurveResponse { points: sorted }))
+        }
     }
     #[cfg(not(feature = "nano3s"))]
     {

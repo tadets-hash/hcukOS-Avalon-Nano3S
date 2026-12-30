@@ -559,7 +559,7 @@ static void page_splash(void) {
     lv_obj_set_style_border_width(p, 1, 0);
     lv_obj_t *pl = center(176, pill, &hc_font_raj12, T.gold);
     lv_obj_set_style_text_letter_space(pl, 1, 0);
-    center(196, "hcukOS v0.1.0-beta.4", &hc_font_raj11, T.muted);
+    center(196, "hcukOS v0.1.0-beta.5", &hc_font_raj11, T.muted);
 }
 
 static void chip(int x, int y, int w, int h, uint32_t border) {
@@ -877,7 +877,7 @@ static void page_network(int idx) {
         char g[48];
         snprintf(g, sizeof g, "%s TH/s \xC2\xB7 SHARES %s/%s", S.ths, S.acc, S.rej);
         center(170, g, &hc_font_raj12, T.muted);
-        center(187, "hcukOS v0.1.0-beta.4", &hc_font_raj11, T.muted);
+        center(187, "hcukOS v0.1.0-beta.5", &hc_font_raj11, T.muted);
     }
     draw_dots(207, idx);
 }
@@ -1211,9 +1211,11 @@ void hc_lcd_run(void (*wifi_setup_frame)(uint32_t)) {
                     /* beta.2: a short press first dismisses a fault screen */
                     fault_ack = 1;
                 } else if (S.alert[0] && strcmp(S.alert, alert_dismissed)) {
-                    /* a short press first dismisses a best-share / block alert */
+                    /* a short press first dismisses a best-share / block alert and notifies web GUI */
                     fault_ack = 1;
                     cp(alert_dismissed, sizeof alert_dismissed, S.alert);
+                    FILE *adf = fopen("/tmp/hc_alert_dismiss", "w");
+                    if (adf) { fputs("1\n", adf); fclose(adf); }
                 } else {
                     cur = (cur + 1 + npages) % npages;
                 }
@@ -1221,7 +1223,11 @@ void hc_lcd_run(void (*wifi_setup_frame)(uint32_t)) {
                 int i = page_index(c);
                 if (!strcmp(c, "mode")) {
                     /* long press: dismiss alerts, apply level, show Mode (spec 1.3a) */
-                    if (S.alert[0]) cp(alert_dismissed, sizeof alert_dismissed, S.alert);
+                    if (S.alert[0]) {
+                        cp(alert_dismissed, sizeof alert_dismissed, S.alert);
+                        FILE *adf = fopen("/tmp/hc_alert_dismiss", "w");
+                        if (adf) { fputs("1\n", adf); fclose(adf); }
+                    }
                     fault_ack = 1;
                 }
                 if (i >= 0) cur = i;
@@ -1281,8 +1287,9 @@ void hc_lcd_run(void (*wifi_setup_frame)(uint32_t)) {
         else if (!splash_done) cp(want, sizeof want, "splash");
         else if (S.alert[0] && strcmp(S.alert, alert_dismissed)) {
             if (strcmp(S.alert, last_alert)) { cp(last_alert, sizeof last_alert, S.alert); alert_since = now; }
-            if (!strcmp(S.alert, "best") && now - alert_since > 30000) cp(want, sizeof want, pages[idx < 0 ? 0 : idx]);
-            else cp(want, sizeof want, !strcmp(S.alert, "block") ? "alert-block" : "alert-best");
+            /* beta.5: mujina-minerd owns the alert duration (default = stay until dismissed;
+             * optional 15s / 60s / 300s timer), keeping LCD and Web GUI 100% in sync. */
+            cp(want, sizeof want, !strcmp(S.alert, "block") ? "alert-block" : "alert-best");
         } else if (S.paused) cp(want, sizeof want, "paused");
         else if (cur == -2) cp(want, sizeof want, "chips");
         else cp(want, sizeof want, pages[idx < 0 ? 0 : idx]);

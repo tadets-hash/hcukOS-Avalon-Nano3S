@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{pools::PoolSet, sched::Timetable};
 
-pub const VERSION: &str = "v0.1.0-beta.4";
+pub const VERSION: &str = "v0.1.0-beta.5";
 pub const CREDIT: &str = "Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot";
 
 pub fn dir() -> PathBuf {
@@ -51,6 +51,8 @@ pub const LOGO_RAW: &str = "hcukos-lcd-logo.565a";
 pub const LOGO_PNG: &str = "hcukos-lcd-logo.png";
 pub const BLOCKS_FILE: &str = "hcukos-blocks.json";
 pub const DEVICE_FILE: &str = "hcukos-device.json";
+pub const SWARM_FILE: &str = "hcukos-swarm.json";
+pub const HEADER_LOGO_FILE: &str = "hcukos-header-logo.bin";
 
 pub fn sched_file(kind: &str) -> String {
     format!("hcukos-sched-{kind}.json")
@@ -295,7 +297,15 @@ pub fn save_blocks(b: &[BlockEntry]) -> io::Result<()> {
 
 pub const CELEBRATION_STYLES: [&str; 5] = ["confetti", "forge_sparks", "shooting_star", "forcefield", "off"];
 
-/// Unified device name, custom pool-wallet link overrides, and celebration styles.
+pub const GRAPH_SCALES: [u16; 5] = [0, 6, 7, 8, 10];
+pub const BEST_ALERT_DURATIONS: [u32; 4] = [0, 15, 60, 300];
+pub const HEADER_LOGO_MODES: [&str; 3] = ["default", "custom", "hidden"];
+
+fn default_graph_scale() -> u16 { 8 }
+fn default_header_logo_mode() -> String { "default".into() }
+
+/// Unified device name, custom pool-wallet link overrides, celebration styles,
+/// dashboard preferences, alert duration, and web header logo mode.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeviceSettings {
@@ -303,6 +313,18 @@ pub struct DeviceSettings {
     pub pool_link_overrides: String,
     pub best_celebration: String,
     pub block_celebration: String,
+    /// Fixed outer ring / top scale in TH/s for Hashrate Clock & Classic views (0 = Auto, default 8).
+    #[serde(default = "default_graph_scale")]
+    pub graph_scale_ths: u16,
+    /// Show the 12-chip per-chip health grid card on the main Dashboard (default true).
+    #[serde(default = "yes")]
+    pub show_chip_grid: bool,
+    /// New all-time best alert duration in seconds (0 = stay until dismissed on both web & LCD).
+    #[serde(default)]
+    pub best_alert_sec: u32,
+    /// Web header logo mode: "default" | "custom" | "hidden".
+    #[serde(default = "default_header_logo_mode")]
+    pub header_logo_mode: String,
 }
 
 impl Default for DeviceSettings {
@@ -312,6 +334,10 @@ impl Default for DeviceSettings {
             pool_link_overrides: String::new(),
             best_celebration: "forge_sparks".into(),
             block_celebration: "confetti".into(),
+            graph_scale_ths: 8,
+            show_chip_grid: true,
+            best_alert_sec: 0,
+            header_logo_mode: "default".into(),
         }
     }
 }
@@ -330,8 +356,45 @@ impl DeviceSettings {
         if !CELEBRATION_STYLES.contains(&self.block_celebration.as_str()) {
             return Err(format!("unknown block_celebration {:?}", self.block_celebration));
         }
+        if !GRAPH_SCALES.contains(&self.graph_scale_ths) {
+            return Err(format!("graph_scale_ths must be one of 0(Auto), 6, 7, 8, 10"));
+        }
+        if !BEST_ALERT_DURATIONS.contains(&self.best_alert_sec) {
+            return Err(format!("best_alert_sec must be 0, 15, 60 or 300"));
+        }
+        if !HEADER_LOGO_MODES.contains(&self.header_logo_mode.as_str()) {
+            return Err(format!("unknown header_logo_mode {:?}", self.header_logo_mode));
+        }
         Ok(())
     }
+}
+
+/// Detect and validate an uploaded web header logo (PNG, JPEG, WebP or SVG; max 256 KB).
+pub fn validate_header_logo(data: &[u8]) -> Result<&'static str, String> {
+    if data.is_empty() {
+        return Err("empty logo file".into());
+    }
+    if data.len() > 256 * 1024 {
+        return Err("header logo too large (max 256 KB)".into());
+    }
+    if data.len() >= 8 && &data[..8] == b"\x89PNG\r\n\x1a\n" {
+        return Ok("image/png");
+    }
+    if data.len() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+        return Ok("image/jpeg");
+    }
+    if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        return Ok("image/webp");
+    }
+    let head = std::str::from_utf8(&data[..data.len().min(256)]).unwrap_or("").trim_start();
+    if head.starts_with("<svg") || head.starts_with("<?xml") {
+        let low = std::str::from_utf8(data).unwrap_or("").to_ascii_lowercase();
+        if low.contains("<script") || low.contains("javascript:") {
+            return Err("SVG scripts are not allowed".into());
+        }
+        return Ok("image/svg+xml");
+    }
+    Err("unsupported image format (use PNG, JPEG, WebP or SVG)".into())
 }
 
 pub fn load_device() -> DeviceSettings {
@@ -388,7 +451,7 @@ pub fn validate_logo(data: &[u8]) -> Result<(u16, u16), String> {
 
 // ---------------------------------------------------------------- backup
 
-const BACKUP_FILES: [&str; 9] = [
+const BACKUP_FILES: [&str; 10] = [
     POOLS_FILE,
     "hcukos-sched-power.json",
     "hcukos-sched-pools.json",
@@ -398,6 +461,7 @@ const BACKUP_FILES: [&str; 9] = [
     BUTTON_FILE,
     BLOCKS_FILE,
     DEVICE_FILE,
+    SWARM_FILE,
 ];
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -407,6 +471,8 @@ pub struct BackupDoc {
     pub files: std::collections::BTreeMap<String, serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lcd_logo_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_logo_b64: Option<String>,
 }
 
 pub fn export_backup() -> BackupDoc {
@@ -417,7 +483,14 @@ pub fn export_backup() -> BackupDoc {
         }
     }
     let logo = std::fs::read(path(LOGO_RAW)).ok().map(|b| b64_encode(&b));
-    BackupDoc { format: "hcukos-nano3s-settings".into(), version: VERSION.into(), files, lcd_logo_b64: logo }
+    let header_logo = std::fs::read(path(HEADER_LOGO_FILE)).ok().map(|b| b64_encode(&b));
+    BackupDoc {
+        format: "hcukos-nano3s-settings".into(),
+        version: VERSION.into(),
+        files,
+        lcd_logo_b64: logo,
+        header_logo_b64: header_logo,
+    }
 }
 
 /// Restore a backup. Validates every known document before writing any.
@@ -446,6 +519,8 @@ pub fn import_backup(doc: &BackupDoc) -> Result<Vec<String>, String> {
         } else if name == DEVICE_FILE {
             let d: DeviceSettings = serde_json::from_value(v.clone()).map_err(|e| format!("{name}: {e}"))?;
             d.validate().map_err(|e| format!("{name}: {e}"))?;
+        } else if name == SWARM_FILE {
+            let _: super::swarm::SwarmConfig = serde_json::from_value(v.clone()).map_err(|e| format!("{name}: {e}"))?;
         }
         staged.push((name.clone(), v.clone()));
     }
@@ -453,6 +528,14 @@ pub fn import_backup(doc: &BackupDoc) -> Result<Vec<String>, String> {
         Some(s) => {
             let b = b64_decode(s).ok_or("lcd logo: invalid base64")?;
             validate_logo(&b).map_err(|e| format!("lcd logo: {e}"))?;
+            Some(b)
+        }
+        None => None,
+    };
+    let header_logo = match &doc.header_logo_b64 {
+        Some(s) => {
+            let b = b64_decode(s).ok_or("header logo: invalid base64")?;
+            validate_header_logo(&b).map_err(|e| format!("header logo: {e}"))?;
             Some(b)
         }
         None => None,
@@ -465,6 +548,10 @@ pub fn import_backup(doc: &BackupDoc) -> Result<Vec<String>, String> {
     if let Some(b) = logo {
         atomic_write(&path(LOGO_RAW), &b).map_err(|e| e.to_string())?;
         restored.push(LOGO_RAW.into());
+    }
+    if let Some(b) = header_logo {
+        atomic_write(&path(HEADER_LOGO_FILE), &b).map_err(|e| e.to_string())?;
+        restored.push(HEADER_LOGO_FILE.into());
     }
     Ok(restored)
 }

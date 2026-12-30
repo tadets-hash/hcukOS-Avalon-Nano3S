@@ -1,4 +1,4 @@
-//! hcukOS for Avalon Nano 3S (v0.1.0-beta.4).
+//! hcukOS for Avalon Nano 3S (v0.1.0-beta.5).
 //! Based on IxTechCrypto/mujina (GPL-3.0-or-later).
 //! Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot
 
@@ -12,4 +12,5 @@ pub mod runtime;
 pub mod sched;
 pub mod stats;
 pub mod store;
+pub mod swarm;
 pub mod web;

@@ -1425,7 +1425,22 @@ pub(crate) fn read_autotune_hashrate_status() -> (bool, Option<f64>, f64, u32, u
 /// of IPC to drive power_en (GPIO34) and the fan.
 const HARNESS_CONTROL_FILE: &str = "/tmp/harness_control";
 
+static HARNESS_CTRL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static FAN_CURVE_PENDING_UNTIL: std::sync::Mutex<Option<std::time::Instant>> =
+    std::sync::Mutex::new(None);
+
 fn write_harness_control(cmd: &str) {
+    let _guard = HARNESS_CTRL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Don't let a routine 1 Hz auto-tuner fan tick clobber a freshly written
+    // fancurve: directive before the C harness polls /tmp/harness_control.
+    // Emergency 100% / pause / resume still go through immediately.
+    if cmd.starts_with("fan:manual,") && cmd != "fan:manual,100" {
+        if let Some(until) = *FAN_CURVE_PENDING_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) {
+            if std::time::Instant::now() < until {
+                return;
+            }
+        }
+    }
     if let Err(e) = std::fs::write(HARNESS_CONTROL_FILE, cmd) {
         eprintln!("[nano3s] failed to write {HARNESS_CONTROL_FILE}: {e}");
     }
@@ -2123,32 +2138,44 @@ fn sync_manual_fan_with_tuner(auto_tuner: &mut auto_tune::AutoTune) {
     }
 }
 
-/// Path the C harness persists the fan curve to (`fan_curve_save()` in
-/// `mujina_test_harness.c`) -- sole writer is the harness itself, not
-/// this process; [`read_fan_curve`] only reads it back for display.
-const FAN_CURVE_CONF_PATH: &str = "/data/userconfig/fan_curve.conf";
+/// Path where the fan curve is persisted (on device: `/data/userconfig/fan_curve.conf`;
+/// in host tests: `$MUJINA_USERCONFIG/fan_curve.conf`).
+fn fan_curve_conf_path() -> std::path::PathBuf {
+    crate::pool_config::userconfig_dir().join("fan_curve.conf")
+}
 
-/// Writes a `fancurve:t1:d1,t2:d2,...` directive to `HARNESS_CONTROL_FILE`.
-/// The harness validates, sorts by temp, applies live, and persists to
-/// [`FAN_CURVE_CONF_PATH`] -- this function itself does no validation
-/// beyond formatting; range/count checks happen in the API handler.
+/// Sorts the curve points by temperature, atomically persists them to
+/// `fan_curve.conf` (so the curve survives reboot and is immediately readable
+/// back even while AutoTune holds manual fan control), and writes the live
+/// `fancurve:t1:d1,...` directive to `HARNESS_CONTROL_FILE` under
+/// `HARNESS_CTRL_LOCK` with a 1.5 s clobber-guard window.
 pub(crate) fn write_fan_curve_command(points: &[(f64, f64)]) -> std::io::Result<()> {
-    let body = points
+    let mut sorted: Vec<(f64, f64)> = points.to_vec();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    // 1. Persist atomically to fan_curve.conf (CSV: "temp,duty\n")
+    let mut conf = String::new();
+    for (t, d) in &sorted {
+        conf.push_str(&format!("{t},{d}\n"));
+    }
+    crate::hcukos::store::atomic_write(&fan_curve_conf_path(), conf.as_bytes())?;
+
+    // 2. Notify the C harness live without getting clobbered by fan_tick
+    let body = sorted
         .iter()
         .map(|(t, d)| format!("{t}:{d}"))
         .collect::<Vec<_>>()
         .join(",");
-    std::fs::write(HARNESS_CONTROL_FILE, format!("fancurve:{body}"))
+    let _guard = HARNESS_CTRL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    *FAN_CURVE_PENDING_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(std::time::Instant::now() + std::time::Duration::from_millis(1500));
+    let _ = std::fs::write(HARNESS_CONTROL_FILE, format!("fancurve:{body}"));
+    Ok(())
 }
 
-/// Reads the currently persisted fan curve directly from
-/// [`FAN_CURVE_CONF_PATH`] -- the same file the harness writes, so this
-/// always reflects the harness's actual live-applied curve, not a
-/// separately-tracked copy. Empty if the harness hasn't run yet (it seeds
-/// this file with its own built-in default on first startup, so in
-/// practice it's only ever empty before the harness's very first boot).
+/// Reads the currently persisted fan curve from `fan_curve.conf`.
 pub(crate) fn read_fan_curve() -> Vec<(f64, f64)> {
-    let Ok(contents) = std::fs::read_to_string(FAN_CURVE_CONF_PATH) else {
+    let Ok(contents) = std::fs::read_to_string(fan_curve_conf_path()) else {
         return Vec::new();
     };
     contents

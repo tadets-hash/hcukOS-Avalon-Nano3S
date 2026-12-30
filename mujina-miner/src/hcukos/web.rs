@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{cgminer, pools::PoolSet, runtime, sched, stats, store};
 
-pub const VERSION: &str = "0.1.0-beta.4";
+pub const VERSION: &str = "0.1.0-beta.5";
 const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/tadets-hash/hcukOS-Avalon-Nano3S/releases";
 const GITHUB_DOWNLOAD_PREFIX: &str = "https://github.com/tadets-hash/hcukOS-Avalon-Nano3S/releases/download/";
 const INDEX_HTML: &str = include_str!("../../assets/hcukos.html");
@@ -36,6 +36,12 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/api/v0/hcukos/lcd", get(get_lcd).put(put_lcd))
         .route("/api/v0/hcukos/lcd/page", post(post_page))
         .route("/api/v0/hcukos/lcd/logo", get(get_logo).put(put_logo).delete(delete_logo))
+        .route("/api/v0/hcukos/header-logo", get(get_header_logo).put(put_header_logo).delete(delete_header_logo))
+        .route("/api/v0/hcukos/alert/dismiss", post(dismiss_alert))
+        .route("/api/v0/hcukos/swarm", get(get_swarm))
+        .route("/api/v0/hcukos/swarm/scan", post(scan_swarm))
+        .route("/api/v0/hcukos/swarm/add", post(add_swarm_ip))
+        .route("/api/v0/hcukos/swarm/{ip}", axum::routing::delete(remove_swarm_ip))
         .route("/api/v0/hcukos/button", get(get_button).put(put_button))
         .route("/api/v0/hcukos/cgminer", get(get_cgminer).put(put_cgminer))
         .route("/api/v0/hcukos/best", get(get_best))
@@ -64,10 +70,73 @@ pub async fn index() -> impl IntoResponse {
 
 /// The original Mujina dashboard stays reachable for advanced settings.
 async fn mujina_page() -> impl IntoResponse {
-    (
-        [(header::CACHE_CONTROL, "no-store")],
-        Html(include_str!("../../assets/dashboard.html")),
-    )
+    axum::response::Redirect::temporary("/")
+}
+
+async fn dismiss_alert() -> Json<Value> {
+    stats::clear_alert();
+    runtime::write_status_file();
+    let _ = std::fs::write("/tmp/fb_page", "hc-dismiss\n");
+    Json(json!({"ok": true}))
+}
+
+async fn get_header_logo() -> Response {
+    match std::fs::read(store::path(store::HEADER_LOGO_FILE)) {
+        Ok(b) => {
+            let mime = store::validate_header_logo(&b).unwrap_or("application/octet-stream");
+            ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-store")], b).into_response()
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn put_header_logo(body: Bytes) -> ApiResult {
+    let mime = store::validate_header_logo(&body).map_err(bad)?;
+    std::fs::create_dir_all(store::dir()).map_err(oops)?;
+    store::atomic_write(&store::path(store::HEADER_LOGO_FILE), &body).map_err(oops)?;
+    let mut d = store::load_device();
+    d.header_logo_mode = "custom".into();
+    let _ = store::save_device(&d);
+    Ok(Json(json!({"ok": true, "mime": mime, "bytes": body.len()})))
+}
+
+async fn delete_header_logo() -> ApiResult {
+    let _ = std::fs::remove_file(store::path(store::HEADER_LOGO_FILE));
+    let mut d = store::load_device();
+    if d.header_logo_mode == "custom" {
+        d.header_logo_mode = "default".into();
+        let _ = store::save_device(&d);
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn get_swarm() -> Json<Value> {
+    let self_ip = runtime::ip_address();
+    let miners = super::swarm::poll_fleet(&self_ip).await;
+    Json(json!({"ok": true, "self_ip": self_ip, "miners": miners}))
+}
+
+async fn scan_swarm(body: Option<Json<Value>>) -> ApiResult {
+    let self_ip = runtime::ip_address();
+    let subnet = body
+        .as_ref()
+        .and_then(|v| v.get("subnet").and_then(|s| s.as_str()))
+        .map(|s| s.to_string());
+    let miners = super::swarm::scan_lan(&self_ip, subnet.as_deref())
+        .await
+        .map_err(bad)?;
+    Ok(Json(json!({"ok": true, "self_ip": self_ip, "miners": miners})))
+}
+
+async fn add_swarm_ip(Json(v): Json<Value>) -> ApiResult {
+    let ip = v.get("ip").and_then(|x| x.as_str()).ok_or_else(|| bad("missing ip"))?;
+    let cfg = super::swarm::add_ip(ip).map_err(bad)?;
+    Ok(Json(json!({"ok": true, "ips": cfg.ips})))
+}
+
+async fn remove_swarm_ip(Path(ip): Path<String>) -> ApiResult {
+    let cfg = super::swarm::remove_ip(&ip).map_err(bad)?;
+    Ok(Json(json!({"ok": true, "ips": cfg.ips})))
 }
 
 fn kv_file(path: &str) -> Vec<(String, String)> {
@@ -131,6 +200,15 @@ async fn status() -> Json<Value> {
     };
     let nd = s.net_difficulty;
     let sources: Vec<Value> = tel.sources.iter().map(|x| json!({"name": x.name, "url": x.url, "connected": x.connected, "weight": x.weight, "accepted": x.accepted, "rejected": x.rejected})).collect();
+    #[cfg(feature = "nano3s")]
+    let chips_json: Value = serde_json::to_value(
+        crate::board::nano3s::get_detail_snapshot()
+            .map(|d| d.chips)
+            .unwrap_or_default(),
+    )
+    .unwrap_or_else(|_| json!([]));
+    #[cfg(not(feature = "nano3s"))]
+    let chips_json: Value = json!([]);
     Json(json!({
         "ok": true,
         "version": VERSION,
@@ -143,6 +221,8 @@ async fn status() -> Json<Value> {
         "temp_avg": kv(&live, "temp_avg").parse::<f64>().ok(),
         "temp_max": kv(&live, "temp_max").parse::<f64>().ok(),
         "chip_temps": kv(&live, "chip_temps"),
+        "chips": chips_json,
+        "has_header_logo": store::path(store::HEADER_LOGO_FILE).exists(),
         "fan_rpm": kv(&fan, "rpm").parse::<u64>().ok(),
         "fan_duty": kv(&fan, "duty").parse::<u64>().ok(),
         "mode": mode,
@@ -239,8 +319,9 @@ async fn post_page(Json(v): Json<Value>) -> ApiResult {
     }
     if p == "hc-dismiss" {
         stats::clear_alert();
+        runtime::write_status_file();
     }
-    std::fs::write("/tmp/fb_page", format!("{p}\n")).map_err(oops)?;
+    let _ = std::fs::write("/tmp/fb_page", format!("{p}\n"));
     Ok(Json(json!({"ok": true})))
 }
 
@@ -531,7 +612,7 @@ async fn github_releases(Query(q): Query<ReleasesQ>) -> ApiResult {
     let include_pre = q.prerelease.unwrap_or(false);
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
-        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.4")
+        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.5")
         .build()
         .map_err(oops)?;
     let resp = client
@@ -603,7 +684,7 @@ async fn github_install(Json(req): Json<GithubInstallReq>) -> ApiResult {
     tokio::spawn(async move {
         let client = match reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(300))
-            .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.4")
+            .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.5")
             .build()
         {
             Ok(c) => c,

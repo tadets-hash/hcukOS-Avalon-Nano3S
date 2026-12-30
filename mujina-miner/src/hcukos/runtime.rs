@@ -215,6 +215,12 @@ pub fn write_status_file() {
             }
         }
         let paused = get(&live, "paused") == "1" || t.paused;
+        // Synced dismiss: if the LCD front button dismissed an alert, clear it here for Web GUI too.
+        if std::path::Path::new("/tmp/hc_alert_dismiss").exists() {
+            let _ = std::fs::remove_file("/tmp/hc_alert_dismiss");
+            super::stats::clear_alert();
+        }
+        super::stats::flush_if_dirty();
         let bs = super::stats::snapshot();
         let best = super::store::load_blocks();
         let lcd = store::load_lcd();
@@ -411,7 +417,7 @@ pub fn spawn(
 async fn fetch_network() {
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
-        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.4")
+        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.5")
         .build()
     {
         Ok(c) => c,
