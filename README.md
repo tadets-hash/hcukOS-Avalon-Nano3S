@@ -1,3 +1,77 @@
+# hcukOS for Avalon Nano 3S
+
+**Custom firmware for the Avalon Nano 3S, built by [HashChaserUK](https://x.com/HashChaserUK) on [IxTech's Mujina firmware](https://github.com/IxTechCrypto/mujina).**
+
+hcukOS Avalon Nano 3S is a modified fork of IxTech's Mujina, originally created by the [256 Foundation](https://github.com/256foundation/mujina). It brings the [hcukOS](https://github.com/tadets-hash/hcukOS) interface and features to the Avalon Nano 3S. This is an independent project and is not supported by the upstream authors. Please report hcukOS issues in [this repository's issues](https://github.com/tadets-hash/hcukOS-Avalon-Nano3S/issues).
+
+> [!WARNING]
+> This firmware is a beta pre-release, built for the **Avalon Nano 3S only**.
+
+## Download files
+
+Download from the [releases page](https://github.com/tadets-hash/hcukOS-Avalon-Nano3S/releases).
+
+| File | Purpose |
+| --- | --- |
+| `hcukos-nano3s-v0.1.0-beta.4.bin` | Over-the-air (OTA) firmware bundle, including the web interface and LCD software |
+| `hcukOS-Avalon-Nano3S-v0.1.0-beta.4.zip` | Zip containing the firmware bundle, instructions, release notes and license |
+
+## Install
+
+### Update from hcukOS beta.3
+
+Your settings are kept. Optionally, download a settings backup first from **System → Settings Backup & Restore**.
+
+1. Download **`hcukos-nano3s-v0.1.0-beta.4.bin`**.
+2. Open the miner's web interface and go to **System → Manual Firmware Update**.
+3. Upload the `.bin` file and click **Upload & flash bundle**.
+4. Wait for the miner to verify the firmware and reboot automatically (about 30–60 seconds). Do not disconnect power during the update.
+5. Refresh the web page and check that the new version is installed.
+
+If you have never saved a chip-temperature target for the fan, the new default is 60 °C. A target you saved yourself stays as it was.
+
+**GitHub updates:** open **System → Install from GitHub (OTA)**, tick **Include pre-releases**, then click **Check GitHub releases**. Pre-releases are hidden unless that option is enabled.
+
+### First installation
+
+This release provides an OTA bundle only, for miners already running a compatible Mujina-based firmware. It cannot be used as a full factory image for stock Canaan firmware. See the [upstream Nano 3S installation guide](https://github.com/IxTechCrypto/mujina/blob/main/docs/nano3s-install-guide.md) for installing IxTech's Mujina.
+
+### Roll back
+
+Upload your saved copy of the previous hcukOS firmware bundle through **System → Manual Firmware Update**.
+
+## Thanks to the upstream creators
+
+A huge thank-you to **IxTech** and everyone who contributes to [IxTechCrypto/mujina](https://github.com/IxTechCrypto/mujina). Your work bringing Mujina to the Avalon Nano 3S, and continually improving it, made this firmware possible, and we really appreciate everything you've shared with the home-mining community.
+
+Warm thanks as well to the **256 Foundation** and all the contributors to the original [Mujina](https://github.com/256foundation/mujina), and to **Aadhi** for [nano-mujina](https://github.com/aadhi1014/nano-mujina), which laid the groundwork for running Mujina on this miner.
+
+Thank you to **Canaan** and the **Avalon** team for building the Avalon Nano 3S and giving home miners such a capable device. Thanks also to the **Bitaxe**, **OSMU**, **NerdOS** and **LVGL** communities, and to the autotuning contributors credited in the upstream README below, for the open work this project builds on.
+
+hcukOS is an independent community project and is not affiliated with or endorsed by these projects or companies. Product names belong to their respective owners.
+
+## License
+
+hcukOS is free software under the [GNU General Public License v3.0 or later](LICENSE). This repository keeps the upstream git history, the original license, and all upstream copyright notices. Modified by HashChaserUK in December 2026. The complete corresponding source for each release is available at the matching release tag in this repository.
+
+Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot
+
+## Screenshots
+
+### Dashboard
+
+![hcukOS Nano 3S dashboard](docs/screenshots/v0.1.0-beta.4/01-dashboard.png)
+
+### Power and fan control
+
+![hcukOS Nano 3S power and fan controls](docs/screenshots/v0.1.0-beta.4/04-power-fan.png)
+
+---
+
+# Original IxTech / Mujina README
+
+The upstream README is preserved below for reference. It describes the upstream IxTech Mujina firmware, not the hcukOS release.
+
 # mujina-miner
 
 Open-source Bitcoin mining firmware.
