@@ -496,7 +496,7 @@ pub fn colour(ticker: &str) -> &'static str {
     match ticker.to_ascii_uppercase().as_str() {
         "BTC" => "#F7931A",
         "BCH" => "#0AC18E",
-        "DGB" => "#006AD2",
+        "DGB" => "#0088FF",
         "XEC" => "#0074C2",
         _ => "#2DD4BF",
     }
@@ -569,5 +569,6 @@ mod beta10_tests {
         assert!((dgb / btc - 40.0).abs() < 1e-6);
         assert_eq!(colour("BCH"), "#0AC18E");
         assert_eq!(colour("BTC"), "#F7931A");
+        assert_eq!(colour("DGB"), "#0088FF");
     }
 }
