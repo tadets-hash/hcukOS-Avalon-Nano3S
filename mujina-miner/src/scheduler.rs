@@ -720,7 +720,12 @@ impl Scheduler {
             let url = self.sources.get(task_entry.source_id).map(|s| s.url.clone().unwrap_or_else(|| s.name.clone())).unwrap_or_default();
             let nd = crate::hcukos::runtime::network_difficulty();
             let coin = crate::hcukos::runtime::active_coin_for_url(&url);
-            crate::hcukos::stats::record_share(share_d, true, &url, &coin, nd);
+            // beta.9: remember this pool's own network difficulty (job nbits) and worker name
+            crate::hcukos::runtime::note_slot_net_difficulty(&url, task_entry.template.bits);
+            let worker = crate::hcukos::runtime::worker_for_url(&url);
+            let job_nd = crate::hcukos::runtime::difficulty_from_bits(task_entry.template.bits);
+            let nd = if job_nd > 0.0 { Some(job_nd) } else { nd };
+            crate::hcukos::stats::record_share_w(share_d, true, &url, &coin, nd, &worker);
         }
         if let Some(need) = need
             && !share_meets_pool_difficulty(need, share_d)

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{pools::PoolSet, sched::Timetable};
 
-pub const VERSION: &str = "v0.1.0-beta.8";
+pub const VERSION: &str = "v0.1.0-beta.9";
 pub const CREDIT: &str = "Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot";
 
 pub fn dir() -> PathBuf {
@@ -113,7 +113,8 @@ pub struct LcdSettings {
     pub quiet_mode: String,
     #[serde(default = "yes")]
     pub wake_on_block: bool,
-    #[serde(default)]
+    /// beta.9: default on, so a New Personal Best alert wakes the LCD from sleep / dim.
+    #[serde(default = "yes")]
     pub wake_on_best: bool,
     /// LCD theme follows the web UI theme
     #[serde(default)]
@@ -183,7 +184,7 @@ impl Default for LcdSettings {
             quiet_tz: tz_default(),
             quiet_mode: quiet_mode_default(),
             wake_on_block: true,
-            wake_on_best: false,
+            wake_on_best: true,
             follow_web_theme: false,
             web_theme: web_theme_default(),
         }
@@ -235,7 +236,20 @@ impl LcdSettings {
 }
 
 pub fn load_lcd() -> LcdSettings {
-    read_json::<LcdSettings>(LCD_FILE).unwrap_or_default()
+    let mut l = read_json::<LcdSettings>(LCD_FILE).unwrap_or_default();
+    // beta.9 one-time migration: earlier betas saved "wake on new best" = off as the
+    // default, so the alert never woke a sleeping / dimmed LCD. Turn it on once;
+    // the user can still switch it off afterwards (the marker stops a second migration).
+    const MIG: &str = "hcukos-lcd-wakebest-beta9";
+    if !path(MIG).exists() {
+        if path(LCD_FILE).exists() && !l.wake_on_best {
+            l.wake_on_best = true;
+            let _ = write_json(LCD_FILE, &l);
+        }
+        let _ = std::fs::write(path(MIG), b"1
+");
+    }
+    l
 }
 
 /// Front-button behaviour.
@@ -330,6 +344,9 @@ pub struct DeviceSettings {
     /// minimum fan duty; "ignore" lets the chip-temperature thermostat run alone.
     #[serde(default = "default_fan_curve_auto")]
     pub fan_curve_auto: String,
+    /// beta.9: Auto Restart after this many hours of uptime (0 = off, default). 1..=5000.
+    #[serde(default)]
+    pub auto_restart_hours: u32,
 }
 
 impl Default for DeviceSettings {
@@ -344,6 +361,7 @@ impl Default for DeviceSettings {
             best_alert_sec: 0,
             header_logo_mode: "default".into(),
             fan_curve_auto: default_fan_curve_auto(),
+            auto_restart_hours: 0,
         }
     }
 }
@@ -373,6 +391,9 @@ impl DeviceSettings {
         }
         if !HEADER_LOGO_MODES.contains(&self.header_logo_mode.as_str()) {
             return Err(format!("unknown header_logo_mode {:?}", self.header_logo_mode));
+        }
+        if self.auto_restart_hours > 5000 {
+            return Err("auto_restart_hours must be 0 (off) to 5000".into());
         }
         Ok(())
     }
@@ -666,7 +687,7 @@ mod tests {
     #[test]
     fn lcd_new_settings_defaults_and_validation() {
         let l = LcdSettings::default();
-        assert!(l.show_dots && l.wake_on_block && !l.wake_on_best && !l.follow_web_theme);
+        assert!(l.show_dots && l.wake_on_block && l.wake_on_best && !l.follow_web_theme);
         assert_eq!((l.timeout_min, l.quiet_enabled, l.quiet_mode.as_str()), (0, false, "off"));
         assert_eq!((l.quiet_start.as_str(), l.quiet_end.as_str(), l.quiet_tz.as_str()), ("23:00", "07:00", "Europe/London"));
         // old config files without the new keys load with defaults

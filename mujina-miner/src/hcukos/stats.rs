@@ -24,6 +24,9 @@ pub struct ShareRecord {
     pub time: u64,
     pub pool: String,
     pub coin: String,
+    /// beta.9: worker name at the time of the share ("" for older records)
+    #[serde(default)]
+    pub worker: String,
 }
 
 #[derive(Default)]
@@ -137,6 +140,10 @@ pub fn expected_hashes(net_diff: f64) -> f64 {
 
 /// Record a share result. `network_diff` = current network difficulty if known.
 pub fn record_share(diff: f64, accepted: bool, pool: &str, coin: &str, network_diff: Option<f64>) {
+    record_share_w(diff, accepted, pool, coin, network_diff, "")
+}
+
+pub fn record_share_w(diff: f64, accepted: bool, pool: &str, coin: &str, network_diff: Option<f64>, worker: &str) {
     if !accepted || !(diff > 0.0) || !diff.is_finite() {
         return;
     }
@@ -200,6 +207,7 @@ pub fn record_share(diff: f64, accepted: bool, pool: &str, coin: &str, network_d
             time: t,
             pool: pool.into(),
             coin: coin.into(),
+            worker: worker.into(),
         };
         // Keep a compact rolling history of notable shares (per-day/window bests)
         if t >= VALID_EPOCH {
@@ -234,6 +242,20 @@ pub fn record_share(diff: f64, accepted: bool, pool: &str, coin: &str, network_d
                 s.last_persist = Some(Instant::now());
                 persist = Some(persist_payload(s));
             }
+        }
+    });
+    if let Some(p) = persist {
+        let _ = super::store::write_json(BEST_FILE, &p);
+    }
+}
+
+/// beta.9: write pending best-share changes to flash immediately (before a restart).
+pub fn flush_now() {
+    let mut persist = None;
+    with(|s| {
+        if s.dirty {
+            s.dirty = false;
+            persist = Some(persist_payload(s));
         }
     });
     if let Some(p) = persist {
@@ -397,6 +419,7 @@ mod tests {
                     time: 1_798_600_000 + i,
                     pool: "p".into(),
                     coin: "BTC".into(),
+                    worker: String::new(),
                 },
                 TOP_LIMIT,
             );

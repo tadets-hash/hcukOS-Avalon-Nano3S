@@ -333,7 +333,7 @@ static void load_state(void) {
     S.quiet = (int)kvl("lcd_quiet", 0);
     cp(S.quiet_mode, sizeof S.quiet_mode, kvs("lcd_quiet_mode", "off"));
     S.wake_block = (int)kvl("lcd_wake_block", 1);
-    S.wake_best = (int)kvl("lcd_wake_best", 0);
+    S.wake_best = (int)kvl("lcd_wake_best", 1); /* beta.9: new personal best wakes the LCD by default */
     cp(S.fault, sizeof S.fault, kvs("fault", ""));
     S.clock24 = (int)kvl("lcd_clock24", 1);
     S.splash_carousel = (int)kvl("lcd_splash_carousel", 0);
@@ -559,7 +559,9 @@ static void page_splash(void) {
     lv_obj_set_style_border_width(p, 1, 0);
     lv_obj_t *pl = center(176, pill, &hc_font_raj12, T.gold);
     lv_obj_set_style_text_letter_space(pl, 1, 0);
-    center(196, "hcukOS v0.1.0-beta.8", &hc_font_raj11, T.muted);
+    center(196, "hcukOS v0.1.0-beta.9", &hc_font_raj11, T.muted);
+    /* beta.9: upstream shout-out on the start-up screen (decided 30 Dec 20:04) */
+    center(212, "powered by Mujina", &hc_font_raj11, T.muted);
 }
 
 static void chip(int x, int y, int w, int h, uint32_t border) {
@@ -877,7 +879,7 @@ static void page_network(int idx) {
         char g[48];
         snprintf(g, sizeof g, "%s TH/s \xC2\xB7 SHARES %s/%s", S.ths, S.acc, S.rej);
         center(170, g, &hc_font_raj12, T.muted);
-        center(187, "hcukOS v0.1.0-beta.8", &hc_font_raj11, T.muted);
+        center(187, "hcukOS v0.1.0-beta.9", &hc_font_raj11, T.muted);
     }
     draw_dots(207, idx);
 }

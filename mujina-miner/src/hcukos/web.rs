@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{cgminer, pools::PoolSet, runtime, sched, stats, store};
 
-pub const VERSION: &str = "0.1.0-beta.8";
+pub const VERSION: &str = "0.1.0-beta.9";
 const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/tadets-hash/hcukOS-Avalon-Nano3S/releases";
 const GITHUB_DOWNLOAD_PREFIX: &str = "https://github.com/tadets-hash/hcukOS-Avalon-Nano3S/releases/download/";
 const INDEX_HTML: &str = include_str!("../../assets/hcukos.html");
@@ -45,6 +45,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/api/v0/hcukos/button", get(get_button).put(put_button))
         .route("/api/v0/hcukos/cgminer", get(get_cgminer).put(put_cgminer))
         .route("/api/v0/hcukos/best", get(get_best))
+        .route("/api/v0/hcukos/history", get(get_history))
         .route("/api/v0/hcukos/best/reset", post(reset_best))
         .route("/api/v0/hcukos/blocks", get(get_blocks).post(add_block))
         .route("/api/v0/hcukos/blocks/{id}", put(put_block).delete(delete_block))
@@ -239,6 +240,8 @@ async fn status() -> Json<Value> {
                 "connected": src.map(|m| m.connected).unwrap_or(false),
                 "accepted": src.map(|m| m.accepted).unwrap_or(0),
                 "rejected": src.map(|m| m.rejected).unwrap_or(0),
+                // beta.9: this slot's own coin network difficulty (from its latest job)
+                "network_difficulty": runtime::slot_net_difficulty(i),
             })
         })
         .collect();
@@ -661,6 +664,10 @@ async fn put_device(Json(v): Json<Value>) -> ApiResult {
         if v.get("fan_curve_auto").is_none() {
             d.fan_curve_auto = store::load_device().fan_curve_auto;
         }
+        // beta.9: pages that save other device settings omit this field; keep the saved value.
+        if v.get("auto_restart_hours").is_none() {
+            d.auto_restart_hours = store::load_device().auto_restart_hours;
+        }
         d.device_name = d.device_name.trim().to_string();
         d.validate().map_err(bad)?;
         store::save_device(&d).map_err(oops)?;
@@ -707,7 +714,7 @@ async fn github_releases(Query(q): Query<ReleasesQ>) -> ApiResult {
     let include_pre = q.prerelease.unwrap_or(false);
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
-        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.8")
+        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.9")
         .build()
         .map_err(oops)?;
     let resp = client
@@ -779,7 +786,7 @@ async fn github_install(Json(req): Json<GithubInstallReq>) -> ApiResult {
     tokio::spawn(async move {
         let client = match reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(300))
-            .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.8")
+            .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.9")
             .build()
         {
             Ok(c) => c,
@@ -853,3 +860,8 @@ async fn github_status() -> Json<Value> {
     Json(json!({"ok": true, "ota": st}))
 }
 
+
+/// beta.9: on-device hashrate history for the dashboard graphs.
+async fn get_history() -> Json<Value> {
+    Json(super::hrhist::to_json())
+}

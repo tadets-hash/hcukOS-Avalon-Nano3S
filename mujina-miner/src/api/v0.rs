@@ -1803,7 +1803,7 @@ where
     }))
 }
 
-fn trigger_system_reboot() {
+pub(crate) fn trigger_system_reboot() {
     tokio::spawn(async {
         tokio::time::sleep(Duration::from_millis(300)).await;
         // Signal supervisor watchdog via /sharefs

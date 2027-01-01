@@ -170,6 +170,66 @@ pub fn active_pool(t: &MinerTelemetry, engine: &Engine) -> (String, String, Stri
     }
 }
 
+/// beta.9: worker name (part after the last '.') of the stratum user for a pool url.
+/// "default" when the user has no worker part; never the wallet / address.
+pub fn worker_for_url(url: &str) -> String {
+    let s = lock();
+    let user = match s.engine.describe_url(url) {
+        Some((i, backup)) => {
+            let slot = &s.engine.cfg.slots[i];
+            let ep = if backup { &slot.backup.ep } else { &slot.primary };
+            ep.user.clone()
+        }
+        None => String::new(),
+    };
+    drop(s);
+    match user.rsplit_once('.') {
+        Some((_, w)) if !w.trim().is_empty() => w.trim().to_string(),
+        _ if !user.is_empty() => "default".to_string(),
+        _ => String::new(),
+    }
+}
+
+/// beta.9: network difficulty of each pool slot's own coin, from the nbits of its latest job.
+static SLOT_NET: std::sync::Mutex<[Option<f64>; 8]> = std::sync::Mutex::new([None; 8]);
+
+pub fn note_slot_net_difficulty(url: &str, bits: bitcoin::CompactTarget) {
+    let idx = {
+        let s = lock();
+        s.engine.describe_url(url).map(|(i, _)| i)
+    };
+    let Some(i) = idx else { return };
+    if i >= 8 {
+        return;
+    }
+    let d = difficulty_from_bits(bits);
+    if d > 0.0 && d.is_finite() {
+        SLOT_NET.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(d);
+    }
+}
+
+pub fn slot_net_difficulty(i: usize) -> Option<f64> {
+    if i >= 8 {
+        return None;
+    }
+    SLOT_NET.lock().unwrap_or_else(|e| e.into_inner())[i]
+}
+
+/// Same formula as Bitcoin's difficulty from compact nbits.
+pub fn difficulty_from_bits(bits: bitcoin::CompactTarget) -> f64 {
+    let n = bits.to_consensus();
+    let mantissa = (n & 0x007f_ffff) as f64;
+    let exponent = ((n >> 24) & 0xff) as i32;
+    if mantissa == 0.0 {
+        return 0.0;
+    }
+    let target = mantissa * 256f64.powi(exponent - 3);
+    if !(target > 0.0) {
+        return 0.0;
+    }
+    (2f64.powi(208) * 65535.0) / target
+}
+
 pub fn network_difficulty() -> Option<f64> {
     lock().net_difficulty
 }
@@ -417,7 +477,7 @@ pub fn spawn(
 async fn fetch_network() {
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
-        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.8")
+        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.9")
         .build()
     {
         Ok(c) => c,
@@ -457,7 +517,40 @@ async fn fetch_network() {
 }
 
 /// One runtime step (schedulers + failover + director reload).
+/// beta.9: Auto Restart every N hours of miner uptime (0 = off). Best shares are saved first.
+fn auto_restart_check() {
+    let hours = super::store::load_device().auto_restart_hours;
+    if hours == 0 {
+        return;
+    }
+    let up = {
+        let s = lock();
+        s.telemetry
+            .as_ref()
+            .map(|r| r.borrow().uptime_secs)
+            .unwrap_or(0)
+    };
+    // fall back to system uptime if telemetry has not arrived
+    let up = if up > 0 {
+        up
+    } else {
+        std::fs::read_to_string("/proc/uptime")
+            .ok()
+            .and_then(|t| t.split_whitespace().next().and_then(|v| v.parse::<f64>().ok()))
+            .map(|v| v as u64)
+            .unwrap_or(0)
+    };
+    if up >= hours as u64 * 3600 {
+        tracing::info!("hcukOS Auto Restart: uptime {up}s reached {hours} h; saving best shares and restarting");
+        super::stats::flush_now();
+        let _ = std::process::Command::new("sync").status();
+        crate::api::v0::trigger_system_reboot();
+    }
+}
+
 pub fn step() {
+    auto_restart_check();
+    hrhist_sample();
     let now = mono();
     let utc = unix_now();
     let sessions: Vec<SessionHealth> = {
@@ -594,4 +687,20 @@ fn fault_tick(live: &[(String, String)], paused: bool, uptime_secs: u64) -> &'st
     let fan_secs = t.0.map(|x| now.duration_since(x).as_secs()).unwrap_or(0);
     let zero_secs = t.1.map(|x| now.duration_since(x).as_secs()).unwrap_or(0);
     classify_fault(&inp, fan_secs, zero_secs)
+}
+
+/// beta.9: feed the on-device hashrate history (same source as the dashboard total).
+fn hrhist_sample() {
+    let live = kv("/tmp/nano3s_live.txt");
+    let ghs: f64 = get(&live, "hashrate_ghs").parse().unwrap_or(0.0);
+    let ths = if ghs > 0.0 {
+        ghs / 1000.0
+    } else {
+        let s = lock();
+        s.telemetry
+            .as_ref()
+            .map(|r| r.borrow().hashrate as f64 / 1e12)
+            .unwrap_or(0.0)
+    };
+    super::hrhist::sample(unix_now(), ths);
 }

@@ -205,11 +205,30 @@ pub(crate) fn build_router(
         .merge(dashboard_router)
         .merge(SwaggerUi::new("/swagger-ui").url("/api/v0/openapi.json", api))
         .layer(middleware::from_fn_with_state(api_token, require_token))
+        .layer(middleware::from_fn(post_as_patch))
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(DefaultMakeSpan::new().level(Level::TRACE))
                 .on_response(DefaultOnResponse::new().level(Level::TRACE)),
         )
+}
+
+
+/// beta.9: some Windows PC setups (antivirus web shield / proxy) stall HTTP PATCH,
+/// so saves timed out there while GET worked. The web UI now sends those saves as
+/// POST with `X-Hcukos-Method: PATCH`; treat such a POST exactly like the PATCH.
+async fn post_as_patch(mut req: axum::extract::Request, next: Next) -> axum::response::Response {
+    if req.method() == axum::http::Method::POST
+        && req
+            .headers()
+            .get("x-hcukos-method")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.eq_ignore_ascii_case("PATCH"))
+            .unwrap_or(false)
+    {
+        *req.method_mut() = axum::http::Method::PATCH;
+    }
+    next.run(req).await
 }
 
 #[cfg(test)]
