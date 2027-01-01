@@ -81,9 +81,13 @@ pub fn system_info() -> Value {
         .iter()
         .enumerate()
         .map(|(i, src)| {
-            let (h, p) = split_url(src.url.as_deref().unwrap_or(""));
+            let source_url = src.url.as_deref().unwrap_or("");
+            let (h, p) = split_url(source_url);
+            let owner = s.engine.describe_url(source_url);
             json!({"id": i, "stratumURL": h, "stratumPort": p, "connected": src.connected,
-                   "sharesAccepted": src.accepted, "sharesRejected": src.rejected})
+                   "sharesAccepted": src.accepted, "sharesRejected": src.rejected,
+                   "slot": owner.map(|(slot, _)| slot),
+                   "isBackup": matches!(owner, Some((_, true)))})
         })
         .collect();
     let connected = tel.sources.iter().any(|x| x.connected);
@@ -110,7 +114,7 @@ pub fn system_info() -> Value {
         "fanspeed": kv(&fan, "duty").parse::<f64>().unwrap_or(0.0),
         "fanrpm": kv(&fan, "rpm").parse::<f64>().unwrap_or(0.0),
         "wifiStatus": "Connected!",
-        "isUsingFallbackStratum": false,
+        "isUsingFallbackStratum": runtime::using_backup(&tel, &s.engine),
         "stratumURL": pool_host,
         "stratumPort": pool_port,
         "stratumUser": user,
@@ -130,7 +134,12 @@ pub fn system_info() -> Value {
     });
     if let Some(o) = info.as_object_mut() {
         // beta.10: the active pool's own coin difficulty / height (was always Bitcoin's)
-        match runtime::active_view(&tel, &s.engine) {
+        if let Some(i) = runtime::configured_primary(&s.engine) {
+            let (h, p) = split_url(&s.engine.cfg.slots[i].primary.url);
+            o.insert("configuredStratumURL".into(), json!(h));
+            o.insert("configuredStratumPort".into(), json!(p));
+        }
+        match runtime::display_view(&tel, &s.engine) {
             Some(v) => {
                 o.insert("networkDifficulty".into(), json!(v.network_difficulty));
                 o.insert("blockHeight".into(), json!(v.block_height));

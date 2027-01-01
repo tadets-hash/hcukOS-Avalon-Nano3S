@@ -20,6 +20,9 @@ use super::coin;
 pub const SLOTS: usize = 4;
 pub const DEFAULT_RECHECK_MIN: u32 = 15;
 pub const DEFAULT_FAILOVER_SECS: u32 = 60;
+/// With neither the primary nor its backup online, retry at least every two
+/// minutes. A slot still mining on its backup keeps its configured recheck_min.
+pub const OFFLINE_RECHECK_SECS: u64 = 120;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Endpoint {
@@ -475,7 +478,15 @@ impl Engine {
                     }
                 }
                 SlotState::Redistributed => {
-                    if let Some(until) = rt.probe_until {
+                    // beta.11: a session kept open between probes may reconnect by itself.
+                    let backup_up = s.backup_usable() && Self::health_of(sessions, &s.backup.ep).unwrap_or(false);
+                    if rt.probe_until.is_none() && (prim_up || backup_up) {
+                        rt.cand = if prim_up { 0 } else { 1 };
+                        rt.state = if prim_up { SlotState::Primary } else { SlotState::Backup };
+                        rt.last_probe = now;
+                        rt.since = now;
+                        rt.down_since = None;
+                    } else if let Some(until) = rt.probe_until {
                         let back_up = Self::health_of(sessions, &s.backup.ep).unwrap_or(false);
                         if prim_up {
                             rt.cand = 0;
@@ -493,7 +504,7 @@ impl Engine {
                             rt.probe_until = None;
                             rt.last_probe = now;
                         }
-                    } else if now.saturating_sub(rt.last_probe) >= recheck {
+                    } else if now.saturating_sub(rt.last_probe) >= recheck.min(OFFLINE_RECHECK_SECS) {
                         rt.probe_until = Some(now + PROBE_WINDOW);
                         rt.cand = 0;
                     }
@@ -529,7 +540,10 @@ impl Engine {
                 let recheck_in = if s.active() && matches!(rt.state, SlotState::Backup | SlotState::Redistributed) {
                     Some(match rt.probe_until {
                         Some(_) => 0,
-                        None => recheck.saturating_sub(now.saturating_sub(rt.last_probe)),
+                        None => {
+                            let interval = if rt.state == SlotState::Redistributed { recheck.min(OFFLINE_RECHECK_SECS) } else { recheck };
+                            interval.saturating_sub(now.saturating_sub(rt.last_probe))
+                        }
                     })
                 } else {
                     None

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{pools::PoolSet, sched::Timetable};
 
-pub const VERSION: &str = "v0.1.0-beta.10";
+pub const VERSION: &str = "v0.1.0-beta.11";
 pub const CREDIT: &str = "Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot";
 
 pub fn dir() -> PathBuf {
@@ -58,8 +58,17 @@ pub fn sched_file(kind: &str) -> String {
     format!("hcukos-sched-{kind}.json")
 }
 
+pub fn load_pools_from(file: &std::path::Path) -> Option<PoolSet> {
+    let s = std::fs::read_to_string(file).ok()?;
+    serde_json::from_str::<PoolSet>(&s).ok().map(|p| p.normalized())
+}
+pub fn write_json_to<T: Serialize>(file: &std::path::Path, v: &T) -> io::Result<()> {
+    let mut s = serde_json::to_vec_pretty(v)?;
+    s.push(b'\n');
+    atomic_write(file, &s)
+}
 pub fn load_pools() -> Option<PoolSet> {
-    read_json::<PoolSet>(POOLS_FILE).map(|p| p.normalized())
+    load_pools_from(&path(POOLS_FILE))
 }
 pub fn save_pools(p: &PoolSet) -> io::Result<()> {
     write_json(POOLS_FILE, p)

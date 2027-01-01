@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{cgminer, pools::PoolSet, runtime, sched, stats, store};
 
-pub const VERSION: &str = "0.1.0-beta.10";
+pub const VERSION: &str = "0.1.0-beta.11";
 const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/tadets-hash/hcukOS-Avalon-Nano3S/releases";
 const GITHUB_DOWNLOAD_PREFIX: &str = "https://github.com/tadets-hash/hcukOS-Avalon-Nano3S/releases/download/";
 const INDEX_HTML: &str = include_str!("../../assets/hcukos.html");
@@ -263,7 +263,7 @@ async fn status() -> Json<Value> {
     // beta.10: top-level difficulty / height / odds follow the active pool's own coin.
     // Before, they always came from the public Bitcoin explorers, so a BCH miner showed
     // Bitcoin's difficulty and height.
-    let active = runtime::active_view(&tel, &s.engine);
+    let active = runtime::display_view(&tel, &s.engine);
     let nd = match &active {
         Some(v) => v.network_difficulty,
         None => s.net_difficulty,
@@ -475,7 +475,7 @@ async fn get_best() -> Json<Value> {
     let tel = runtime::telemetry_snapshot().unwrap_or_default();
     let view = {
         let s = runtime::lock();
-        runtime::active_view(&tel, &s.engine)
+        runtime::display_view(&tel, &s.engine)
     };
     let (nd, height) = match view {
         Some(v) => (v.network_difficulty, v.block_height),
@@ -755,7 +755,7 @@ async fn github_releases(Query(q): Query<ReleasesQ>) -> ApiResult {
     let include_pre = q.prerelease.unwrap_or(false);
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
-        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.10")
+        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.11")
         .build()
         .map_err(oops)?;
     let resp = client
@@ -827,7 +827,7 @@ async fn github_install(Json(req): Json<GithubInstallReq>) -> ApiResult {
     tokio::spawn(async move {
         let client = match reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(300))
-            .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.10")
+            .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.11")
             .build()
         {
             Ok(c) => c,

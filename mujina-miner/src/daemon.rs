@@ -116,7 +116,7 @@ impl Daemon {
         // in this process. A process restart would leave the Core 1 IPC
         // handle stale, so there is no restart path here.
         let (pool_reload_tx, pool_reload_rx) = mpsc::channel(4);
-        let pools = crate::pool_config::effective_pools();
+        let pools = crate::hcukos::runtime::startup_pools();
         info!(pools = pools.len(), "Pool director starting");
         self.tracker.spawn(crate::pool_director::run(
             self.shutdown.clone(),

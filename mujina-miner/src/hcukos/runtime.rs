@@ -77,15 +77,49 @@ pub fn lock() -> std::sync::MutexGuard<'static, Shared> {
 }
 
 fn load_initial_pools() -> PoolSet {
-    if let Some(p) = store::load_pools() {
+    load_initial_pools_from(&store::dir(), crate::pool_config::load_pools)
+}
+
+/// beta.11: updates and restarts read the saved hcukOS pools as they are.
+/// Legacy Mujina pools are migrated only when no hcukOS pool file exists.
+fn load_initial_pools_from(dir: &std::path::Path, legacy: impl FnOnce() -> Vec<PoolEntry>) -> PoolSet {
+    let file = dir.join(store::POOLS_FILE);
+    if let Some(p) = store::load_pools_from(&file) {
         return p;
     }
-    let m = crate::pool_config::load_pools();
+    let m = legacy();
     let set = PoolSet::from_mujina(&m).normalized();
     if set.validate().is_ok() {
-        let _ = store::save_pools(&set);
+        // An existing file that cannot be read must not be replaced by the
+        // legacy pools; leave it intact so the owner can recover it.
+        match std::fs::symlink_metadata(&file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let _ = store::write_json_to(&file, &set);
+            }
+            _ => {
+                eprintln!("hcukOS: saved pool settings could not be read; keeping the existing file unchanged");
+            }
+        }
     }
     set
+}
+
+/// beta.11: the first connections after boot use the saved hcukOS pools,
+/// not the older Mujina pool file.
+pub fn startup_pools() -> Vec<PoolEntry> {
+    startup_pools_from(&store::dir(), crate::pool_config::effective_pools)
+}
+
+fn startup_pools_from(dir: &std::path::Path, legacy: impl FnOnce() -> Vec<PoolEntry>) -> Vec<PoolEntry> {
+    if let Some(p) = store::load_pools_from(&dir.join(store::POOLS_FILE))
+        && p.validate().is_ok()
+    {
+        let entries = Engine::new(p).director_entries();
+        if !entries.is_empty() {
+            return entries;
+        }
+    }
+    legacy()
 }
 
 pub fn mono() -> u64 {
@@ -235,6 +269,10 @@ fn norm_conn(u: &str) -> String {
     u.trim_end_matches('/').to_string()
 }
 
+/// beta.11: last chain readings for each endpoint, retained across failovers
+/// so a disconnected miner can still show its configured pool's own coin.
+static ENDPOINT_CHAINS: std::sync::Mutex<Vec<(usize, SlotChain)>> = std::sync::Mutex::new(Vec::new());
+
 /// beta.10: remember a slot's job (network difficulty from nbits, block height and
 /// coinbase text from the coinbase). Called when a job arrives, so the readings are
 /// right before the first share is found.
@@ -244,6 +282,10 @@ pub fn note_slot_job(url: &str, bits: bitcoin::CompactTarget, template: Option<s
         s.engine.describe_url(url).map(|(i, _)| i)
     };
     let Some(i) = idx else { return };
+    record_slot_job(i, url, bits, template);
+}
+
+fn record_slot_job(i: usize, url: &str, bits: bitcoin::CompactTarget, template: Option<super::coin::TemplateInfo>) {
     if i >= 8 {
         return;
     }
@@ -261,6 +303,17 @@ pub fn note_slot_job(url: &str, bits: bitcoin::CompactTarget, template: Option<s
     if template.is_some() {
         e.template = template;
     }
+    let mut all = ENDPOINT_CHAINS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pos) = all.iter().position(|(si, c)| *si == i && c.url == e.url) {
+        all.remove(pos);
+    }
+    // Keep a bounded history: the current endpoint and the most recent others.
+    if all.iter().filter(|(si, _)| *si == i).count() >= 4
+        && let Some(pos) = all.iter().position(|(si, _)| *si == i)
+    {
+        all.remove(pos);
+    }
+    all.push((i, e.clone()));
 }
 
 /// Copy of the public Bitcoin explorer difficulty / height (never takes the runtime lock).
@@ -347,6 +400,65 @@ pub fn active_slot(t: &MinerTelemetry, engine: &Engine) -> Option<(usize, u8, St
 /// Chain view of the active pool; None when nothing is connected.
 pub fn active_view(t: &MinerTelemetry, engine: &Engine) -> Option<SlotView> {
     active_slot(t, engine).map(|(i, m, url, user)| slot_view(i, m, &url, &user))
+}
+
+/// The configured primary with the largest share, used only for displaying
+/// chain information while the miner is disconnected.
+pub fn configured_primary(engine: &Engine) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for (i, s) in engine.cfg.slots.iter().enumerate() {
+        if s.active() && best.map(|b| s.weight > engine.cfg.slots[b].weight).unwrap_or(true) {
+            best = Some(i);
+        }
+    }
+    best
+}
+
+/// beta.11: display view. Connected miners keep the active connection's view.
+/// While disconnected, use the configured primary pool (and its last known
+/// readings), never another coin's explorer data.
+pub fn display_view(t: &MinerTelemetry, engine: &Engine) -> Option<SlotView> {
+    if let Some(v) = active_view(t, engine) {
+        return Some(v);
+    }
+    if t.sources.iter().any(|s| s.connected) {
+        return None;
+    }
+    let i = configured_primary(engine)?;
+    let slot = &engine.cfg.slots[i];
+    let ep = &slot.primary;
+    let current = slot_view(i, slot.manual_coin(), &ep.url, &ep.user);
+    if current.network_difficulty.is_some() && current.block_height.is_some() {
+        return Some(current);
+    }
+    let key = norm_conn(&ep.url);
+    let cached = {
+        ENDPOINT_CHAINS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(si, c)| *si == i && c.url == key)
+            .map(|(_, c)| c.clone())
+    };
+    let Some(c) = cached else { return Some(current) };
+    let id = super::coin::resolve_live(slot.manual_coin(), &ep.url, &ep.user, c.template.as_ref(), unix_now());
+    let coin = super::coin::ticker(id).to_string();
+    let nd = c.difficulty.or(current.network_difficulty);
+    let height = c.template.as_ref().map(|t| t.height as u64).filter(|h| *h > 0).or(current.block_height);
+    Some(SlotView {
+        colour: super::coin::colour(&coin),
+        network_hashrate: nd.map(|d| super::coin::network_hashrate(id, d)),
+        network_difficulty: nd,
+        block_height: height,
+        coinbase_tag: c.template.map(|t| t.tag).filter(|t| !t.is_empty()),
+        coin,
+    })
+}
+
+/// Whether the connected source the miner is mainly using is a backup.
+pub fn using_backup(t: &MinerTelemetry, engine: &Engine) -> bool {
+    let (_, url, _) = active_pool(t, engine);
+    !url.is_empty() && matches!(engine.describe_url(&url), Some((_, true)))
 }
 
 /// Same formula as Bitcoin's difficulty from compact nbits.
@@ -461,7 +573,7 @@ pub fn write_status_file() {
         put("blocks_found", best.len().to_string());
         put("blocks_pending", best.iter().filter(|b| b.status == "pending").count().to_string());
         // beta.10: odds use the active pool's own coin difficulty, not Bitcoin's
-        let nd = active_view(&t, &s.engine).and_then(|v| v.network_difficulty);
+        let nd = display_view(&t, &s.engine).and_then(|v| v.network_difficulty);
         put("odds_day", match nd {
             Some(d) if d > 0.0 => format!("{:.0}", super::stats::one_in_per_day(ths * 1e12, d)),
             _ => String::new(),
@@ -612,7 +724,7 @@ pub fn spawn(
 async fn fetch_network() {
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
-        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.10")
+        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.11")
         .build()
     {
         Ok(c) => c,
@@ -838,4 +950,17 @@ fn hrhist_sample() {
             .unwrap_or(0.0)
     };
     super::hrhist::sample(unix_now(), ths);
+}
+
+#[cfg(test)]
+pub(super) fn load_initial_pools_for_test(dir: &std::path::Path, legacy: impl FnOnce() -> Vec<PoolEntry>) -> PoolSet {
+    load_initial_pools_from(dir, legacy)
+}
+#[cfg(test)]
+pub(super) fn startup_pools_for_test(dir: &std::path::Path, legacy: impl FnOnce() -> Vec<PoolEntry>) -> Vec<PoolEntry> {
+    startup_pools_from(dir, legacy)
+}
+#[cfg(test)]
+pub(super) fn record_slot_job_for_test(i: usize, url: &str, bits: bitcoin::CompactTarget, template: Option<super::coin::TemplateInfo>) {
+    record_slot_job(i, url, bits, template);
 }
