@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{cgminer, pools::PoolSet, runtime, sched, stats, store};
 
-pub const VERSION: &str = "0.1.0-beta.9";
+pub const VERSION: &str = "0.1.0-beta.10";
 const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/tadets-hash/hcukOS-Avalon-Nano3S/releases";
 const GITHUB_DOWNLOAD_PREFIX: &str = "https://github.com/tadets-hash/hcukOS-Avalon-Nano3S/releases/download/";
 const INDEX_HTML: &str = include_str!("../../assets/hcukos.html");
@@ -230,9 +230,14 @@ async fn status() -> Json<Value> {
             let slot = &s.engine.cfg.slots[i];
             let active_ep = if x.on_backup && slot.backup_usable() { &slot.backup.ep } else { &slot.primary };
             let src = find_src(&active_ep.url);
+            // beta.10: this slot's live coin and its own chain readings
+            let view = runtime::slot_view(i, slot.manual_coin(), &active_ep.url, &active_ep.user);
+            let configured = !active_ep.url.trim().is_empty();
             json!({
                 "index": i, "name": slot.name, "state": x.state, "on_backup": x.on_backup,
-                "live_share": x.live_share, "configured_share": x.configured_share, "coin": x.coin,
+                "live_share": x.live_share, "configured_share": x.configured_share,
+                "coin": if configured { view.coin.clone() } else { x.coin.to_string() },
+                "coin_colour": view.colour,
                 "recheck_in_secs": x.recheck_in_secs,
                 "url": active_ep.url, "user": active_ep.user,
                 "primary_url": slot.primary.url, "primary_user": slot.primary.user,
@@ -241,7 +246,10 @@ async fn status() -> Json<Value> {
                 "accepted": src.map(|m| m.accepted).unwrap_or(0),
                 "rejected": src.map(|m| m.rejected).unwrap_or(0),
                 // beta.9: this slot's own coin network difficulty (from its latest job)
-                "network_difficulty": runtime::slot_net_difficulty(i),
+                // beta.10: from the job as soon as it arrives; Bitcoin explorer fallback only for a BTC slot
+                "network_difficulty": if configured { view.network_difficulty } else { None },
+                "block_height": if configured { view.block_height } else { None },
+                "network_hashrate": if configured { view.network_hashrate } else { None },
             })
         })
         .collect();
@@ -252,12 +260,26 @@ async fn status() -> Json<Value> {
     } else {
         dev.device_name.trim().to_string()
     };
-    let nd = s.net_difficulty;
+    // beta.10: top-level difficulty / height / odds follow the active pool's own coin.
+    // Before, they always came from the public Bitcoin explorers, so a BCH miner showed
+    // Bitcoin's difficulty and height.
+    let active = runtime::active_view(&tel, &s.engine);
+    let nd = match &active {
+        Some(v) => v.network_difficulty,
+        None => s.net_difficulty,
+    };
+    let active_height = match &active {
+        Some(v) => v.block_height,
+        None => s.block_height,
+    };
+    let active_nethash = active.as_ref().and_then(|v| v.network_hashrate);
+    let active_colour = active.as_ref().map(|v| v.colour).unwrap_or("#F7931A");
+    let coin = active.as_ref().map(|v| v.coin.clone()).unwrap_or(coin);
     // Copy what the response needs, then release the runtime lock before
     // any flash/file reads so a slow filesystem cannot stall other requests.
     let profile = s.profile_name.clone();
     let sched_active = s.active_sched.clone();
-    let block_height = s.block_height;
+    let block_height = active_height;
     let timezone = s.scheds[3].timezone.clone();
     drop(s);
     let sources: Vec<Value> = tel.sources.iter().map(|x| json!({"name": x.name, "url": x.url, "connected": x.connected, "weight": x.weight, "accepted": x.accepted, "rejected": x.rejected})).collect();
@@ -303,6 +325,8 @@ async fn status() -> Json<Value> {
         "active_pool": label,
         "active_pool_url": url,
         "active_coin": coin,
+        "active_coin_colour": active_colour,
+        "network_hashrate": active_nethash,
         "slots": slots,
         "sources": sources,
         "profile": profile,
@@ -447,11 +471,23 @@ async fn put_cgminer(Json(c): Json<cgminer::CgminerSettings>) -> ApiResult {
 }
 
 async fn get_best() -> Json<Value> {
-    let nd = runtime::lock().net_difficulty;
+    // beta.10: the active pool's own coin, not the public Bitcoin explorers
+    let tel = runtime::telemetry_snapshot().unwrap_or_default();
+    let view = {
+        let s = runtime::lock();
+        runtime::active_view(&tel, &s.engine)
+    };
+    let (nd, height) = match view {
+        Some(v) => (v.network_difficulty, v.block_height),
+        None => {
+            let s = runtime::lock();
+            (s.net_difficulty, s.block_height)
+        }
+    };
     let mut v = stats::snapshot();
     v["ok"] = json!(true);
     v["network_difficulty"] = json!(nd);
-    v["block_height"] = json!(runtime::lock().block_height);
+    v["block_height"] = json!(height);
     Json(v)
 }
 
@@ -664,6 +700,11 @@ async fn put_device(Json(v): Json<Value>) -> ApiResult {
         if v.get("fan_curve_auto").is_none() {
             d.fan_curve_auto = store::load_device().fan_curve_auto;
         }
+        // beta.10: same for the graph scale, whose default is now Auto: a save that omits
+        // it must not reset a scale the owner chose.
+        if v.get("graph_scale_ths").is_none() {
+            d.graph_scale_ths = store::load_device().graph_scale_ths;
+        }
         // beta.9: pages that save other device settings omit this field; keep the saved value.
         if v.get("auto_restart_hours").is_none() {
             d.auto_restart_hours = store::load_device().auto_restart_hours;
@@ -714,7 +755,7 @@ async fn github_releases(Query(q): Query<ReleasesQ>) -> ApiResult {
     let include_pre = q.prerelease.unwrap_or(false);
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
-        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.9")
+        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.10")
         .build()
         .map_err(oops)?;
     let resp = client
@@ -786,7 +827,7 @@ async fn github_install(Json(req): Json<GithubInstallReq>) -> ApiResult {
     tokio::spawn(async move {
         let client = match reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(300))
-            .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.9")
+            .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.10")
             .build()
         {
             Ok(c) => c,
@@ -816,7 +857,7 @@ async fn github_install(Json(req): Json<GithubInstallReq>) -> ApiResult {
         {
             let mut st = ota_lock();
             st.total = total;
-            st.message = "Downloading MJBUNDL1 firmware…".into();
+            st.message = "Updating hcukOS: downloading firmware…".into();
         }
         let mut buf: Vec<u8> = Vec::with_capacity(total.min(32 * 1024 * 1024) as usize);
         while let Ok(Some(chunk)) = resp.chunk().await {
@@ -835,7 +876,7 @@ async fn github_install(Json(req): Json<GithubInstallReq>) -> ApiResult {
             let mut st = ota_lock();
             st.state = "applying".into();
             st.percent = 99;
-            st.message = "Verifying MJBUNDL1 & flashing…".into();
+            st.message = "Updating hcukOS: verifying & flashing…".into();
         }
         let body = axum::body::Body::from(buf);
         match crate::api::v0::apply_firmware_bundle_body(body, req.sha256).await {
@@ -843,7 +884,7 @@ async fn github_install(Json(req): Json<GithubInstallReq>) -> ApiResult {
                 let mut st = ota_lock();
                 st.state = "rebooting".into();
                 st.percent = 100;
-                st.message = format!("Flashed ({}); rebooting…", applied.join(", "));
+                st.message = format!("Updating hcukOS: flashed ({}); rebooting…", applied.join(", "));
             }
             Err((_, msg)) => {
                 let mut st = ota_lock();

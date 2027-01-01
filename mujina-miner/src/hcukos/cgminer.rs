@@ -12,7 +12,7 @@ use super::{runtime, sched, store};
 
 pub const DEFAULT_PORT: u16 = 4028;
 const SETTINGS_FILE: &str = "hcukos-cgminer.json";
-const AM_VER: &str = "hcukOS-nano3s-0.1.0-beta.9";
+const AM_VER: &str = "hcukOS-nano3s-0.1.0-beta.10";
 const CGMINER_VER: &str = "4.11.1";
 const API_VER: &str = "3.7";
 
@@ -116,7 +116,11 @@ pub fn live_snapshot() -> Snapshot {
                 });
             }
         }
-        (s.net_difficulty.unwrap_or(0.0), s.block_height.unwrap_or(0), pools)
+        // beta.10: the active pool's own coin difficulty / height (was always Bitcoin's)
+        match runtime::active_view(&t, &s.engine) {
+            Some(v) => (v.network_difficulty.unwrap_or(0.0), v.block_height.unwrap_or(0), pools),
+            None => (s.net_difficulty.unwrap_or(0.0), s.block_height.unwrap_or(0), pools),
+        }
     };
     let best = super::stats::snapshot()["all_time_best"].as_f64().unwrap_or(0.0);
     Snapshot {

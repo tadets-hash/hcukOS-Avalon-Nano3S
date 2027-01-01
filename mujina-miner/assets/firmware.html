@@ -479,7 +479,7 @@ async function uploadBundle() {
   btn.disabled = true;
   track.style.display = '';
   fill.style.width = '0%';
-  msg.textContent = 'uploading…'; msg.className = 'msg pending';
+  msg.textContent = 'Updating hcukOS: uploading…'; msg.className = 'msg pending';
 
   const xhr = new XMLHttpRequest();
   xhr.open('POST', '/api/v0/firmware/bundle');
@@ -488,7 +488,7 @@ async function uploadBundle() {
     if (e.lengthComputable) {
       const pct = Math.round(100 * e.loaded / e.total);
       fill.style.width = pct + '%';
-      msg.textContent = `uploading… ${pct}% (${e.loaded.toLocaleString()} / ${e.total.toLocaleString()} bytes)`;
+      msg.textContent = `Updating hcukOS: uploading… ${pct}% (${e.loaded.toLocaleString()} / ${e.total.toLocaleString()} bytes)`;
     }
   };
   xhr.onload = () => {
@@ -498,7 +498,7 @@ async function uploadBundle() {
         const d = JSON.parse(xhr.responseText);
         detail = `applied: ${(d.applied || []).join(', ')}`;
       } catch (e) {}
-      msg.textContent = `${detail} ✓ — waiting for device to come back online…`;
+      msg.textContent = `Updating hcukOS: ${detail} ✓ — waiting for device to come back online…`;
       msg.className = 'msg pending';
       pollForReboot(msg, btn);
     } else {

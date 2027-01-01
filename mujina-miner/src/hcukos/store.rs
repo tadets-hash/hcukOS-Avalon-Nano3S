@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{pools::PoolSet, sched::Timetable};
 
-pub const VERSION: &str = "v0.1.0-beta.9";
+pub const VERSION: &str = "v0.1.0-beta.10";
 pub const CREDIT: &str = "Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot";
 
 pub fn dir() -> PathBuf {
@@ -315,7 +315,7 @@ pub const GRAPH_SCALES: [u16; 5] = [0, 6, 7, 8, 10];
 pub const BEST_ALERT_DURATIONS: [u32; 4] = [0, 15, 60, 300];
 pub const HEADER_LOGO_MODES: [&str; 3] = ["default", "custom", "hidden"];
 
-fn default_graph_scale() -> u16 { 8 }
+fn default_graph_scale() -> u16 { 0 }
 fn default_fan_curve_auto() -> String { "floor".into() }
 fn default_header_logo_mode() -> String { "default".into() }
 
@@ -328,7 +328,7 @@ pub struct DeviceSettings {
     pub pool_link_overrides: String,
     pub best_celebration: String,
     pub block_celebration: String,
-    /// Fixed outer ring / top scale in TH/s for Hashrate Clock & Classic views (0 = Auto, default 8).
+    /// Fixed outer ring / top scale in TH/s for Hashrate Clock & Classic views (0 = Auto, default 0 = Auto since beta.10).
     #[serde(default = "default_graph_scale")]
     pub graph_scale_ths: u16,
     /// Show the 12-chip per-chip health grid card on the main Dashboard (default true).
@@ -356,7 +356,7 @@ impl Default for DeviceSettings {
             pool_link_overrides: String::new(),
             best_celebration: "forge_sparks".into(),
             block_celebration: "confetti".into(),
-            graph_scale_ths: 8,
+            graph_scale_ths: 0,
             show_chip_grid: true,
             best_alert_sec: 0,
             header_logo_mode: "default".into(),
@@ -638,8 +638,8 @@ mod tests {
         assert_eq!(d.best_celebration, "forge_sparks");
         assert_eq!(d.block_celebration, "confetti");
         assert!(d.validate().is_ok());
-        assert_eq!(sanitize_hostname("Iota Orionis"), "iota-orionis");
-        assert_eq!(sanitize_hostname("  Theta_Orionis #2!! "), "theta-orionis-2");
+        assert_eq!(sanitize_hostname("Alpha Orion"), "alpha-orion");
+        assert_eq!(sanitize_hostname("  Theta_Test #2!! "), "theta-test-2");
         let mut bad = d.clone();
         bad.best_celebration = "laser_beams".into();
         assert!(bad.validate().is_err());
@@ -647,7 +647,7 @@ mod tests {
 
     #[test]
     fn fan_curve_auto_setting_defaults_and_validates() {
-        let old: DeviceSettings = serde_json::from_str(r#"{"device_name":"Iota"}"#).unwrap();
+        let old: DeviceSettings = serde_json::from_str(r#"{"device_name":"Alpha"}"#).unwrap();
         assert_eq!(old.fan_curve_auto, "floor");
         let mut d = DeviceSettings::default();
         assert_eq!(d.fan_curve_auto, "floor");

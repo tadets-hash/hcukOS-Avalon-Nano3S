@@ -549,6 +549,26 @@ impl Scheduler {
             source.last_job = Some(template.clone());
         }
 
+        // hcukOS beta.10: remember this pool slot's own chain (nbits difficulty,
+        // coinbase block height and text) as soon as its job arrives.
+        {
+            let url = self
+                .sources
+                .get(source_id)
+                .map(|s| s.url.clone().unwrap_or_else(|| s.name.clone()))
+                .unwrap_or_default();
+            let tpl = match &template.merkle_root {
+                MerkleRootKind::Computed(m) => crate::hcukos::coin::decode_coinbase(
+                    &m.coinbase1,
+                    m.extranonce1.as_ref(),
+                    m.extranonce2_range.size as usize,
+                    &m.coinbase2,
+                ),
+                MerkleRootKind::Fixed(_) => None,
+            };
+            crate::hcukos::runtime::note_slot_job(&url, template.bits, tpl);
+        }
+
         // A pool that does not own this slot keeps the job cached. A hard
         // replace still drops that pool's tasks (the pool said the old
         // work is invalid) without touching the chain or the other pool's

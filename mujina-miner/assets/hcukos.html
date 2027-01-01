@@ -168,12 +168,12 @@ input:-webkit-autofill,input:-webkit-autofill:hover,input:-webkit-autofill:focus
 .hc-powgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.hc-powtile{background:rgba(255,255,255,.025);border:1px solid var(--line3);border-radius:8px;padding:8px 10px}.hc-powtile .k{font-size:.7rem;text-transform:uppercase;color:var(--muted);letter-spacing:.05em}.hc-powtile .v{font-size:1.1rem;font-weight:800;margin-top:2px}
 </style></head>
 <body>
-<header><div class="hdr-brand"><img id="hdrLogo" class="hdr-logo" src="/hc-logo.png" alt="Logo"><div class="wm" aria-label="hcukOS"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></div><span class="hdr-sub">HashChaserUK · Sortem Venor</span><span class="muted small">v0.1.0-beta.9</span></div>
+<header><div class="hdr-brand"><img id="hdrLogo" class="hdr-logo" src="/hc-logo.png" alt="Logo"><div class="wm" aria-label="hcukOS"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></div><span class="hdr-sub">HashChaserUK · Sortem Venor</span><span class="muted small">v0.1.0-beta.10</span></div>
 <div class="hpills"><select id="hdrTheme" class="hdr-theme" aria-label="Web theme"><option value="hcukos">hcukOS</option><option value="dark">Dark</option><option value="cyber">Cyberpunk</option></select><span class="hc-status hc-status-connecting" id="hpConn">Connecting</span><span class="hc-status hc-status-idle" id="hpMode">Mode –</span><span class="hdr-gold-pill" id="boardBadge"><span class="ip-part" id="hdrIp"></span><span id="hdrName">Avalon Nano 3S</span></span></div></header>
 <div class="wrap"><nav class="hc-sb-wrap" id="nav"></nav><main id="main"></main></div>
 <div class="hc-modal-bg" id="advGate"><div class="hc-modal"><h3>⚠️ Advanced Hardware Controls</h3><p class="small" style="line-height:1.5;margin:0 0 14px">Advanced Tuning directly overrides USB-C PD power ceilings, ASIC hashrate autotune targets, and thermal fan limits. Misuse can overheat or damage hardware.<br><br>Are you sure you want to enter?</p><div class="row" style="justify-content:flex-end;margin:0"><button class="btn" id="advCancel">Cancel</button><button class="btn danger" id="advConfirm">I understand — Enter Advanced Tuning</button></div></div></div>
 <div class="toast" id="toast" title="Click to dismiss"></div><canvas id="hcCeleb"></canvas>
-<footer><div><span class="wm" style="font-size:1rem"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></span> for Avalon Nano 3S v0.1.0-beta.9 · Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot</div>
+<footer><div><span class="wm" style="font-size:1rem"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></span> for Avalon Nano 3S v0.1.0-beta.10 · Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot</div>
 <div>Warm shout-outs to IxTech / Mujina, the 256 Foundation, and Canaan / Avalon · <a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noopener">GPL-3.0</a></div></footer>
 <script>
 "use strict";
@@ -429,6 +429,12 @@ function updateDashLive(){
   ot[0].textContent=any>0?"1 in "+fmtDiff(1/any):"–";
   act.forEach((x,i)=>{if(ot[i+1]) ot[i+1].textContent=oneIn(ths*(+x.live_share||0)/100,slotNd(x));});}
 }
+// beta.10: each pool slot's own chain. Block height comes from that slot's own job
+// coinbase; the top-level height is the active slot's. Bitcoin's public height is never
+// shown for a BCH / DGB slot.
+function slotHeight(x){if(!x)return 0;if(x.block_height!=null&&+x.block_height>0)return +x.block_height;return 0}
+function activeSlot(s){const sl=(s&&s.slots)||[];return sl.find(x=>(+x.live_share||0)>0&&["primary","online","backup"].includes(String(x.state).toLowerCase()))||sl.find(x=>(+x.live_share||0)>0)||null}
+function coinColour(x){return (x&&x.coin_colour)||""}
 let DASH_SIG="";
 function dashSig(s){const d=s.device||{};return JSON.stringify([(s.slots||[]).map(x=>[x.state,x.on_backup,x.coin,x.url,x.name,x.live_share]),GRAPH_MODE,CLOCK_SPAN,d.show_chip_grid,d.graph_scale_ths,BT_TAB,s.paused,s.profile])}
 function renderDash(force){if(!ST)return;
@@ -441,7 +447,7 @@ function renderDash(force){if(!ST)return;
   const share=+x.live_share||0, pths=(ths*share/100);
   const qlink = resolvePoolLink(x.url, x.user, dev.pool_link_overrides);
   const [ph,pp]=hostPort(x.url);
-  return '<div class="pcard" style="border-top-color:'+PC[i]+'"><div class="pcard-top"><span class="pcard-slot" style="background:'+PC[i]+'">P'+(i+1)+' · '+esc(x.coin||"BTC")+'</span>'+pill(x.state,x.on_backup)+'</div>'+
+  return '<div class="pcard" style="border-top-color:'+PC[i]+'"><div class="pcard-top"><span class="pcard-slot" style="background:'+PC[i]+'">P'+(i+1)+' · <span class="coin-lbl"'+(x.coin_colour?' style="color:'+esc(x.coin_colour)+';text-shadow:0 0 2px #000"':'')+'>'+esc(x.coin||"BTC")+'</span></span>'+pill(x.state,x.on_backup)+'</div>'+
    '<div style="font-weight:700;font-size:.95rem">'+esc(x.name||(ph||"Pool "+(i+1)))+'</div>'+
    '<div class="pcard-meta"><div><span class="muted">Share / Hash</span><b>'+share+'% · '+pths.toFixed(2)+' TH/s</b></div>'+
    '<div><span class="muted">Acc / Rej</span><b>'+(x.accepted||0)+' / '+(x.rejected||0)+'</b></div>'+
@@ -466,7 +472,7 @@ function renderDash(force){if(!ST)return;
   '<div class="card c-gold"><h3>Hashrate split · 4 pools</h3>'+splitBar(sl,"live_share")+'<div class="row small">'+sl.map((x,i)=>'<span><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:'+PC[i]+'"></i> P'+(i+1)+' '+(+x.live_share||0)+'%</span>').join("")+'</div><div class="small muted">'+online+' online · '+bk+' on backup · '+off+' offline / redistributed</div></div></div>'+
   '<div class="pool-grid">'+poolCards+'</div>'+
   '<div class="card c-blue"><h3>Odds of a Block</h3><div class="odds-grid">'+oddsCards+'</div></div>'+
-  '<div class="grid g1 hc-graphs-stack"><div class="card c-cyan"><div class="row" style="justify-content:space-between;margin:0 0 8px"><h3 style="margin:0">Hashrate Graph</h3><div class="row" style="margin:0;gap:6px"><select id="graphScaleSel" aria-label="Graph max scale" style="padding:3px 7px;font-size:.78rem">'+[[8,"Scale: 8 TH/s"],[7,"Scale: 7 TH/s"],[6,"Scale: 6 TH/s"],[10,"Scale: 10 TH/s"],[0,"Scale: Auto"]].map(([v,lb])=>'<option value="'+v+'"'+((dev.graph_scale_ths??8)==v?' selected':'')+'>'+lb+'</option>').join("")+'</select><div class="seg" id="graphSeg"><button data-g="clock"'+(GRAPH_MODE==="clock"?' class="on"':'')+'>Clock ('+CLOCK_SPAN+')</button><button data-g="classic"'+(GRAPH_MODE==="classic"?' class="on"':'')+'>Classic</button></div></div></div>'+
+  '<div class="grid g1 hc-graphs-stack"><div class="card c-cyan"><div class="row" style="justify-content:space-between;margin:0 0 8px"><h3 style="margin:0">Hashrate Graph</h3><div class="row" style="margin:0;gap:6px"><select id="graphScaleSel" aria-label="Graph max scale" style="padding:3px 7px;font-size:.78rem">'+[[8,"Scale: 8 TH/s"],[7,"Scale: 7 TH/s"],[6,"Scale: 6 TH/s"],[10,"Scale: 10 TH/s"],[0,"Scale: Auto"]].map(([v,lb])=>'<option value="'+v+'"'+((dev.graph_scale_ths??0)==v?' selected':'')+'>'+lb+'</option>').join("")+'</select><div class="seg" id="graphSeg"><button data-g="clock"'+(GRAPH_MODE==="clock"?' class="on"':'')+'>Clock ('+CLOCK_SPAN+')</button><button data-g="classic"'+(GRAPH_MODE==="classic"?' class="on"':'')+'>Classic</button></div></div></div>'+
    (GRAPH_MODE==="clock"?'<div class="row small" style="margin:0 0 6px"><button class="btn" id="span24" style="padding:2px 8px;'+(CLOCK_SPAN==="24h"?'border-color:var(--teal)':'')+'">24h</button><button class="btn" id="span7d" style="padding:2px 8px;'+(CLOCK_SPAN==="7d"?'border-color:var(--teal)':'')+'">7-day (this wk vs last wk)</button></div>':'')+
    '<canvas id="hrCanvas" width="1100" height="560" style="width:100%;height:560px;display:block"></canvas></div>'+
   '<div class="card c-magenta"><h3>Heartbeat — live shares per pool</h3><canvas id="ecgCanvas" width="540" height="300" style="width:100%;height:300px;display:block"></canvas><div class="row small muted" style="margin:6px 0 0">'+[0,1,2,3].map(i=>'<span><i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:'+PC[i]+'"></i> P'+(i+1)+'</span>').join("")+'</div></div></div>'+
@@ -484,10 +490,10 @@ function renderDash(force){if(!ST)return;
   ].map(([k,v])=>'<div class="hc-strow"><span>'+k+'</span><b title="'+esc(v)+'">'+esc(v)+'</b></div>').join("")+'</div>'+
    '<div class="hc-stshares-h">Shares</div><div class="hc-stshares"><div class="hc-strow"><span>Accepted</span><b>'+(s.accepted||0)+'</b></div><div class="hc-strow"><span>Rejected</span><b>'+(s.rejected||0)+'</b></div></div>'+
    (function(){const acc=+s.accepted||0, rej=+s.rejected||0, pct=(acc+rej)>0?acc/(acc+rej)*100:100;return '<div class="hc-acc"><div style="width:'+pct.toFixed(2)+'%"></div></div><div class="small muted">Acceptance '+pct.toFixed(2)+'% · since last start</div>'})()+'</div>'+
-  '<div class="card c-green"><h3>Block Template</h3><div class="tabs" id="btTabs">'+sl.map((x,i)=>'<button data-bt="'+i+'"'+(BT_TAB===i?' class="on"':'')+'>P'+(i+1)+' · '+esc(x.coin||"BTC")+'</button>').join("")+'</div>'+
+  '<div class="card c-green"><h3>Block Template</h3><div class="tabs" id="btTabs">'+sl.map((x,i)=>'<button data-bt="'+i+'"'+(BT_TAB===i?' class="on"':'')+'>P'+(i+1)+' · <span class="coin-lbl"'+(x.coin_colour?' style="color:'+esc(x.coin_colour)+'"':'')+'>'+esc(x.coin||"BTC")+'</span></button>').join("")+'</div>'+
    '<div class="bt-grid">'+
-   '<div class="bt-item"><div class="k">Block Height</div><div class="v">'+(s.block_height||"–")+'</div></div>'+
-   '<div class="bt-item"><div class="k">Block Reward</div><div class="v">3.125 '+esc(btSlot.coin||"BTC")+'</div></div>'+
+   '<div class="bt-item"><div class="k">Block Height</div><div class="v">'+(slotHeight(btSlot)||(((btSlot.coin||"BTC")==="BTC"&&s.block_height)||"–"))+'</div></div>'+
+   '<div class="bt-item"><div class="k">Block Reward</div><div class="v">3.125 <span class="coin-lbl"'+(btSlot.coin_colour?' style="color:'+esc(btSlot.coin_colour)+'"':'')+'>'+esc(btSlot.coin||"BTC")+'</span></div></div>'+
    '<div class="bt-item"><div class="k">Network Difficulty</div><div class="v">'+(function(){const d=slotNd(btSlot);return d>0?fmtDiff(d):"–"})()+'</div></div>'+
    '<div class="bt-item"><div class="k">Coinbase Tag</div><div class="v">Sortem Venor</div></div>'+
    '<div class="bt-item"><div class="k">Payout Address</div><div class="v">'+esc(stripWorker(btSlot.user)||"–")+'</div></div>'+
@@ -500,7 +506,7 @@ function renderDash(force){if(!ST)return;
    ["Power usage", s.power_w==null?"–":(+s.power_w).toFixed(1)+" W", "#F26A1B"],
    ["Efficiency", (ths>0&&s.power_w)?((+s.power_w)/ths).toFixed(1)+" J/TH":"–", "#B45CF2"],
    ["Fan", s.fan_rpm==null?"–":s.fan_rpm+" RPM", "#3D8BFD"],
-   ["Block height", s.block_height?String(s.block_height):"–", "#2EC4B6"],
+   ["Block height", (function(){const a=activeSlot(s);const h=slotHeight(a)||((!a||(a.coin||"BTC")==="BTC")?s.block_height:0);return h?String(h):"–"})(), "#2EC4B6"],
    ["Host", s.hostname?(s.hostname+".local"):"–", "#D3A049"]
   ].map(([k,v,c])=>'<div class="hc-powtile" style="border-left:3px solid '+c+'"><div class="k">'+k+'</div><div class="v">'+esc(v)+'</div></div>').join("")+'</div></div>'+
   renderChipHealthCard(s, dev);
@@ -591,7 +597,7 @@ function drawHashGraph(){
   const ang=f=>f*6.283185307-Math.PI/2;
   const cur=pts.filter(p=>now-p[0]<=lap*1000+60000);
   const prev=pts.filter(p=>{const a=now-p[0];return a>lap*1000-60000&&a<=2*lap*1000});
-  const cfgScale = (ST && ST.device && ST.device.graph_scale_ths != null) ? +ST.device.graph_scale_ths : 8;
+  const cfgScale = (ST && ST.device && ST.device.graph_scale_ths != null) ? +ST.device.graph_scale_ths : 0;
   let maxV=0;pts.forEach(p=>{if(now-p[0]<=2*lap*1000&&p[1]>maxV)maxV=p[1]});
   const top = cfgScale > 0 ? cfgScale : niceTop(maxV*1.05||8);
   const rv=v=>R*Math.min(1,Math.max(0,v/top));
@@ -628,7 +634,7 @@ function drawHashGraph(){
  } else {
   const cpts=graphPts(now,true); const vals=cpts.filter(p=>now-p[0]<=6*3600*1000);
   const use=vals.length?vals:pts.slice(-90);
-  const cfgScale = (ST && ST.device && ST.device.graph_scale_ths != null) ? +ST.device.graph_scale_ths : 8;
+  const cfgScale = (ST && ST.device && ST.device.graph_scale_ths != null) ? +ST.device.graph_scale_ths : 0;
   const maxV = cfgScale > 0 ? cfgScale : niceTop(Math.max(0.1,...use.map(p=>p[1]))*1.1);
   const L=44,Rr=10,T=12,B=22;
   ctx.strokeStyle="rgba(163,178,204,.16)";ctx.lineWidth=1;ctx.font="10px system-ui";ctx.textAlign="left";
@@ -711,12 +717,15 @@ function renderPools(r){const c=r.config;while(c.slots.length<4)c.slots.push({na
   '<div class="small">Now: '+st.map((x,i)=>'P'+(i+1)+' '+(+x.live_share||0)+'%').join(" · ")+'</div></div>'+
  '<div class="card"><h3>Pools 1–4 · each with an optional dedicated backup</h3><div class="scroll"><table><tr><th>Slot</th><th>Name</th><th>Coin</th><th>Protocol</th><th>Stratum host</th><th>Port</th><th>Worker</th><th>Password</th><th>Split %</th><th>Status</th></tr>'+[0,1,2,3].map(i=>row(i,false)+row(i,true)).join("")+'</table></div>'+
   '<div class="row small" style="margin-top:8px;flex-wrap:wrap"><span class="muted">Quick presets for slot:</span><select id="presetSlot" style="padding:3px 7px;font-size:.8rem"><option value="0">P1</option><option value="1">P2</option><option value="2">P3</option><option value="3">P4</option></select>'+
-  '<button class="btn qpreset" data-k="hc_btc">hcukPOOL BTC (:4333)</button>'+
-  '<button class="btn qpreset" data-k="hc_bch">hcukPOOL BCH (:4343)</button>'+
-  '<button class="btn qpreset" data-k="hc_dgb_orbit" title="Schedar 192.168.50.124 · Orbit :4353 (SV1) · Spark :4351 · SV2 :4356">hcukPOOL DGB Orbit (:4353)</button>'+
-  '<button class="btn qpreset" data-k="hc_dgb_spark" title="Schedar 192.168.50.124 · Spark :4351 (small miners) · SV2 :4356">hcukPOOL DGB Spark (:4351)</button>'+
-  '<button class="btn qpreset" data-k="rabid">Rabid Mining z0 (:23333)</button>'+
-  '<span class="muted">Fills host, port, coin, name &amp; pass (x). Enter your payout address.worker (e.g. <code>dgb1q…/D….worker</code> for DGB), then Save. Note: SV2 :4356 is for SV2-capable miners.</span></div><div class="row"><button class="btn primary" id="savePools">Save &amp; apply live</button><span class="muted small">Changes apply without a reboot. A pool that loses both its primary and its dedicated backup has its share redistributed; every '+esc(c.recheck_min||15)+' min the configured split is retried.</span></div></div>';
+  '<button class="btn qpreset" data-k="dp_btc">DirectPool BTC Solo (:3338)</button>'+
+  '<button class="btn qpreset" data-k="dp_bch">DirectPool BCH Solo (:3335)</button>'+
+  '<button class="btn qpreset" data-k="ms_btc">Mineshop BTC Solo (:3333)</button>'+
+  '<button class="btn qpreset" data-k="ms_bch">Mineshop BCH Solo (:3333)</button>'+
+  '<button class="btn qpreset" data-k="atlas_btc">AtlasPool BTC Solo (:3333)</button>'+
+  '<button class="btn qpreset" data-k="sp_btc">SoloPool.org BTC Solo (:8005)</button>'+
+  '<button class="btn qpreset" data-k="fenix_dgb">FenixPool DGB Solo (:6666)</button>'+
+  '<button class="btn qpreset" data-k="fenix_bch">FenixPool BCH Solo (:3333)</button>'+
+  '<span class="muted">Public solo pools (SV1, no TLS). Fills host, port, coin, name &amp; pass (x). Enter your payout address.worker (e.g. <code>dgb1q…/D….worker</code> for DGB), then Save. Note: SV2 :4356 is for SV2-capable miners.</span></div><div class="row"><button class="btn primary" id="savePools">Save &amp; apply live</button><span class="muted small">Changes apply without a reboot. A pool that loses both its primary and its dedicated backup has its share redistributed; every '+esc(c.recheck_min||15)+' min the configured split is retried.</span></div></div>';
  const root=$("#tab-pools");
  const syncInputs=()=>{$$(".pw,.lw",root).forEach(x=>x.value=Math.round(+c.slots[+x.dataset.i].weight||0))};
  $$(".pw,.lw",root).forEach(x=>x.onchange=()=>{redistribute(c,+x.dataset.i,+x.value);syncInputs()});
@@ -731,11 +740,14 @@ function renderPools(r){const c=r.config;while(c.slots.length<4)c.slots.push({na
  $$(".pname",root).forEach(el=>el.onchange=()=>c.slots[+el.dataset.i].name=el.value);
  $$(".pcoin",root).forEach(el=>el.onchange=()=>c.slots[+el.dataset.i].coin=el.value);
    const QPRESETS = {
-  hc_btc: {name:"hcukPOOL BTC", coin:"BTC", host:"192.168.50.124", port:"4333", pass:"x", hint:"Enter your BTC address.worker, then Save & apply live"},
-  hc_bch: {name:"hcukPOOL BCH", coin:"BCH", host:"192.168.50.124", port:"4343", pass:"x", hint:"Enter your BCH address.worker, then Save & apply live"},
-  hc_dgb_orbit: {name:"hcukPOOL DGB", coin:"DGB", host:"192.168.50.124", port:"4353", pass:"x", hint:"DGB Orbit :4353 filled (Spark :4351, SV2 :4356). Enter dgb1q…/D….worker, then Save"},
-  hc_dgb_spark: {name:"hcukPOOL DGB Spark", coin:"DGB", host:"192.168.50.124", port:"4351", pass:"x", hint:"DGB Spark :4351 filled. Enter dgb1q…/D….worker, then Save"},
-  rabid: {name:"Rabid z0", coin:"BTC", host:"z0.rabidmining.com", port:"23333", pass:"x", hint:"Enter your z0 address.worker, then Save & apply live"},
+  dp_btc: {name:"DirectPool BTC Solo", coin:"BTC", host:"stratum.directpool.io", port:"3338", pass:"x", hint:"Enter your BTC address.worker, then Save & apply live"},
+  dp_bch: {name:"DirectPool BCH Solo", coin:"BCH", host:"stratum.directpool.io", port:"3335", pass:"x", hint:"Enter your BCH address.worker, then Save & apply live"},
+  ms_btc: {name:"Mineshop BTC Solo", coin:"BTC", host:"solo.mineshop.eu", port:"3333", pass:"x", hint:"Enter your BTC address.worker, then Save & apply live"},
+  ms_bch: {name:"Mineshop BCH Solo", coin:"BCH", host:"bch.solo.mineshop.eu", port:"3333", pass:"x", hint:"Enter your BCH address.worker, then Save & apply live"},
+  atlas_btc: {name:"AtlasPool BTC Solo", coin:"BTC", host:"solo.atlaspool.io", port:"3333", pass:"x", hint:"Enter your BTC address.worker, then Save & apply live"},
+  sp_btc: {name:"SoloPool.org BTC Solo", coin:"BTC", host:"eu1.solopool.org", port:"8005", pass:"x", hint:"Enter your BTC address.worker, then Save & apply live"},
+  fenix_dgb: {name:"FenixPool DGB Solo", coin:"DGB", host:"fenixpool.com", port:"6666", pass:"x", hint:"Enter your DGB address.worker (dgb1q… or D…), then Save & apply live"},
+  fenix_bch: {name:"FenixPool BCH Solo", coin:"BCH", host:"fenixpool.com", port:"3333", pass:"x", hint:"Enter your BCH address.worker, then Save & apply live"},
  };
  $$(".qpreset",root).forEach(b=>b.onclick=()=>{
   const i = +($("#presetSlot",root).value || 0);
@@ -806,7 +818,7 @@ function renderBestLive(){if(ST&&ST.best){const el=$("#bestLive");if(el)el.inner
 function bestTiles(b,s){let o=s&&s.odds;let nd=(s&&s.network_difficulty)||(b&&b.network_difficulty)||0;
  // beta.9: use the active pool's own coin network difficulty (BCH odds used Bitcoin's)
  const asl=s&&(s.slots||[]).find(x=>(+x.live_share||0)>0&&+x.network_difficulty>0);
- if(asl){nd=+asl.network_difficulty;const ths=+s.hashrate_ths||0;const ch=sec=>{const p=1-Math.exp(-(ths*1e12*sec)/(nd*4294967296));return p};o={hour:ch(3600),day:ch(86400),week:ch(604800),month:ch(2592000),year:ch(31557600)};}const bh=(s&&s.block_height)||(b&&b.block_height)||0;
+ if(asl){nd=+asl.network_difficulty;const ths=+s.hashrate_ths||0;const ch=sec=>{const p=1-Math.exp(-(ths*1e12*sec)/(nd*4294967296));return p};o={hour:ch(3600),day:ch(86400),week:ch(604800),month:ch(2592000),year:ch(31557600)};}const bh=(function(){const a=activeSlot(s);const h=slotHeight(a);if(h)return h;if(a&&(a.coin||"BTC")!=="BTC")return 0;return (s&&s.block_height)||(b&&b.block_height)||0})();
  const nowSec=Math.floor(Date.now()/1000);const fs=b.first_seen_unix||b.session_started||nowSec;const ageDays=Math.max(0,(nowSec-fs)/86400);
  const w=b.windows||{};
  const wins=[["All-Time",b.all_time_best,true,"Always highlighted"],["24H (1D)",w["1d"]??b.session_best,true,"Highlighted from Day 1"],
@@ -1033,7 +1045,7 @@ function readFanCurveInputs(){
 }
 /* ---------- reload after firmware update ---------- */
 let FW_WAIT=false;
-const FW_PAGE_VERSION="v0.1.0-beta.9";
+const FW_PAGE_VERSION="v0.1.0-beta.10";
 function normFw(v){return String(v||"").trim().replace(/^v/i,"");}
 function firmwareVersionFromName(name){
  const m=String(name||"").replace(/\.(bin|mjbundl)$/i,"").match(/v(\d+\.\d+\.\d+(?:-[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)?)$/i);
@@ -1102,7 +1114,7 @@ function waitForFirmware(expected,before){
   else location.replace(url);
  };
  bg.querySelector("#fwReloadNow").onclick=()=>reload(lastVersion||expected);
- text.textContent="Flashed. Waiting for the miner to restart"+(expected?" with v"+normFw(expected):"")+". This page will reload automatically.";
+ text.textContent="Updating hcukOS: waiting for the miner to restart"+(expected?" with v"+normFw(expected):"")+". This page will reload automatically.";
  const tick=()=>{
   if(done)return;
   const left=Math.max(0,Math.ceil((timeout-(Date.now()-start))/1000));
@@ -1225,7 +1237,7 @@ async function loadBrand(){const [r,dv]=await Promise.all([api("/api/v0/hcukos/l
 function drawSplash(cv,img,fill){const c=cv.getContext("2d"),[n,bg,ac,gd]=THEMES[(LCD&&LCD.lcd.theme)||"hcukos"];c.clearRect(0,0,240,240);c.save();c.beginPath();c.arc(120,120,120,0,Math.PI*2);c.clip();c.fillStyle=bg;c.fillRect(0,0,240,240);
  c.lineWidth=3;c.strokeStyle=ac;c.beginPath();c.arc(120,120,115,Math.PI/2,Math.PI*1.5);c.stroke();c.strokeStyle=gd;c.beginPath();c.arc(120,120,115,-Math.PI/2,Math.PI/2);c.stroke();
  if(img){const sc=Math.min(146/img.width,64/img.height,img.width>200?1:146/img.width);const w=Math.round(img.width*sc),h=Math.round(img.height*sc);c.drawImage(img,Math.round(120-w/2),48,w,h)}
- c.fillStyle=gd;c.font="bold 13px sans-serif";c.textAlign="center";c.fillText("hcukOS",120,150);c.fillStyle="#a3b2cc";c.font="11px sans-serif";c.fillText("Avalon Nano 3S · v0.1.0-beta.9",120,168);c.restore()}
+ c.fillStyle=gd;c.font="bold 13px sans-serif";c.textAlign="center";c.fillText("hcukOS",120,150);c.fillStyle="#a3b2cc";c.font="11px sans-serif";c.fillText("Avalon Nano 3S · v0.1.0-beta.10",120,168);c.restore()}
 function loadImg(src){return new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=src})}
 async function customLogoImg(){try{const r=await fetch("/api/v0/hcukos/lcd/logo");if(!r.ok)return null;const b=new Uint8Array(await r.arrayBuffer());if(b.length<9)return null;const w=b[4]|b[5]<<8,h=b[6]|b[7]<<8,al=b[8]&1;const cv=document.createElement("canvas");cv.width=w;cv.height=h;const c=cv.getContext("2d"),d=c.createImageData(w,h);
   for(let i=0;i<w*h;i++){const v=b[9+i*2]|b[10+i*2]<<8;d.data[i*4]=((v>>11)&31)*255/31;d.data[i*4+1]=((v>>5)&63)*255/63;d.data[i*4+2]=(v&31)*255/31;d.data[i*4+3]=al?b[9+w*h*2+i]:255}c.putImageData(d,0,0);return cv}catch(e){return null}}
@@ -1324,15 +1336,15 @@ async function loadSystem(){
   ["Device Name", d.device_name || devR.hostname || "Avalon Nano 3S"],
   ["Hostname / mDNS", (devR.hostname || "nano3s") + ".local"],
   ["IP Address", devR.ip || (ST&&ST.ip) || location.hostname],
-  ["Firmware", "hcukOS v0.1.0-beta.9"],
+  ["Firmware", "hcukOS v0.1.0-beta.10"],
   ["Model", sys.model || sys.board || "Avalon Nano 3S (K230)"],
   ["Uptime", fmtUp((ST&&ST.uptime_secs) || sys.uptime_secs || 0)],
  ].map(([k,v])=>'<div class="tile" style="background:rgba(255,255,255,.025);border:1px solid var(--line3);border-radius:8px;padding:8px 10px"><div class="k">'+k+'</div><div class="v" style="font-size:1rem">'+esc(v)+'</div></div>').join("");
  $("#tab-system").innerHTML='<h2>System</h2>'+
   '<div class="card c-orange"><h3>Unified Device Name &amp; Pool-Wallet Links</h3>'+
-   '<div class="row"><label style="flex:1;min-width:220px">Device Name <input type="text" id="devName" maxlength="48" placeholder="e.g. Iota Orionis" value="'+esc(d.device_name||"")+'"></label><button class="btn primary" id="devSave">Save Device Settings</button></div>'+
+   '<div class="row"><label style="flex:1;min-width:220px">Device Name <input type="text" id="devName" maxlength="48" placeholder="e.g. My Nano 3S" value="'+esc(d.device_name||"")+'"></label><button class="btn primary" id="devSave">Save Device Settings</button></div>'+
    '<div class="muted small">Updates the top UI banner, dynamic browser tab title (<code>&lt;DeviceName&gt; | &lt;LiveHashrate&gt;</code>), network/mDNS hostname, and default Stratum worker name.</div>'+
-   '<div style="margin-top:10px"><label class="small muted">Custom Pool-Wallet Link Overrides (one per line: <code>host[:port]=https://pool.example/u/{address}</code>)<textarea id="devOverrides" rows="2" style="width:100%;margin-top:4px" placeholder="192.168.50.124:4333=http://192.168.50.124:4330/">'+esc(d.pool_link_overrides||"")+'</textarea></label></div></div>'+
+   '<div style="margin-top:10px"><label class="small muted">Custom Pool-Wallet Link Overrides (one per line: <code>host[:port]=https://pool.example/u/{address}</code>)<textarea id="devOverrides" rows="2" style="width:100%;margin-top:4px" placeholder="pool.example:3333=https://pool.example/u/{address}">'+esc(d.pool_link_overrides||"")+'</textarea></label></div></div>'+
   '<div class="card c-cyan"><h3>Install from GitHub (OTA)</h3>'+
    '<div class="row"><label style="display:inline-flex;align-items:center;gap:8px"><input type="checkbox" class="sw-toggle" id="ghPre"> Include pre-releases</label><button class="btn" id="ghCheck">Check GitHub releases</button></div>'+
    '<div id="ghList" class="small muted" style="margin:6px 0">Queries <code>tadets-hash/hcukOS-Avalon-Nano3S</code> releases and downloads the verified <code>MJBUNDL1</code> bundle directly on the Nano 3S Linux core.</div>'+
@@ -1356,7 +1368,7 @@ async function loadSystem(){
    '<div style="flex:1;min-width:220px"><div class="small muted" style="text-transform:uppercase;letter-spacing:.05em">Lightning address</div>'+
    '<div class="coffee-addr"><code id="coffeeAddr">chasingtheblocks@mannabitcoin.com</code><button class="btn" id="coffeeCopy">COPY</button></div>'+
    '<div class="small muted">Donations are completely optional and just a thank-you. They don&#39;t add or unlock anything, because hcukOS is already fully unlocked.</div></div></div></div>'+
-  '<div class="card c-gold"><h3>About</h3><div style="display:flex;align-items:baseline;gap:8px;margin-bottom:4px"><span class="wm" style="font-size:1.15rem"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></span><span>for Avalon Nano 3S · v0.1.0-beta.9</span></div>'+
+  '<div class="card c-gold"><h3>About</h3><div style="display:flex;align-items:baseline;gap:8px;margin-bottom:4px"><span class="wm" style="font-size:1.15rem"><span class="hc-hc">hc</span><span class="hc-uk">uk</span><span class="hc-os">OS</span></span><span>for Avalon Nano 3S · v0.1.0-beta.10</span></div>'+
    '<div>Designed, directed, and hardware-tested by @HashChaserUK · Built with Grok Bot</div>'+
    '<div class="muted small" style="margin-top:4px">Warm shout-outs to IxTech / Mujina, the 256 Foundation, Canaan / Avalon, and upstream open-source contributors · GPL-3.0-or-later</div></div>';
  if($("#arSave")) $("#arSave").onclick=async()=>{const on=$("#arOn").checked;const h=Math.round(+$("#arH").value||0);if(on&&(h<1||h>5000)){toast("Auto Restart hours must be 1 to 5000",true);return}try{const nd=Object.assign({},(ST&&ST.device)||d,{auto_restart_hours:on?h:0});await put("/api/v0/hcukos/device",nd);if(ST)ST.device=nd;toast(on?"Auto Restart saved: every "+h+" h":"Auto Restart off")}catch(e){toast(e.message,true)}};
@@ -1372,7 +1384,7 @@ $("#ghList").textContent=verdict+". Found "+ghReleases.length+" release(s). Curr
  $("#ghInstall").onclick=async()=>{
   const rel=ghReleases[+$("#ghSel").value];if(!rel||FW_WAIT)return;
   if(!confirm("Download and flash "+rel.tag_name+" ("+rel.asset_name+")? The miner will reboot."))return;
-  $("#ghProgWrap").style.display="block";$("#ghMsg").textContent="Starting download…";
+  $("#ghProgWrap").style.display="block";$("#ghMsg").textContent="Updating hcukOS: starting download…";
   const before=await firmwareBaseline();
   try{
    await post("/api/v0/hcukos/ota/github/install",{url:rel.download_url,tag:rel.tag_name});
@@ -1383,7 +1395,7 @@ $("#ghList").textContent=verdict+". Found "+ghReleases.length+" release(s). Curr
      const st=(await api("/api/v0/hcukos/ota/github/status",{cache:"no-store"})).ota;
      failures=0;
      $("#ghBar").style.width=(st.percent||0)+"%";
-     $("#ghMsg").textContent=st.message+" ("+(st.percent||0)+"%)";
+     $("#ghMsg").textContent=(/^Updating hcukOS/.test(st.message||"")?"":"Updating hcukOS: ")+st.message+" ("+(st.percent||0)+"%)";
      if(st.state==="applying")applying=true;
      if(st.state==="rebooting"||st.state==="idle"){clearInterval(iv);waitForFirmware(rel.tag_name,before);}
      else if(st.state==="error"){clearInterval(iv);toast(st.message,true);}
@@ -1399,16 +1411,16 @@ $("#ghList").textContent=verdict+". Found "+ghReleases.length+" release(s). Curr
  $("#fwUp").onclick=async()=>{
   const f=$("#fwFile").files[0];if(!f||FW_WAIT)return;
   if(!confirm("Flash "+f.name+"? The miner reboots after flashing."))return;
-  $("#fwMsg").textContent="Hashing file…";
+  $("#fwMsg").textContent="Updating hcukOS: checking file…";
   const before=await firmwareBaseline();
   let sent=false;
   try{
    const buf=await f.arrayBuffer();const h=await sha256hex(new Uint8Array(buf));
    const expected=firmwareVersionFromUpload(f.name,buf);
-   $("#fwMsg").textContent="Uploading…";sent=true;
+   $("#fwMsg").textContent="Updating hcukOS: uploading…";sent=true;
    const r=await fetch("/api/v0/firmware/bundle",{method:"POST",headers:{"Content-Type":"application/octet-stream","X-Hcukos-Sha256":h},body:buf});
    const tx=await r.text();if(!r.ok){sent=false;throw new Error(tx||("HTTP "+r.status));}
-   $("#fwMsg").textContent="Flashed: "+tx+". Rebooting…";
+   $("#fwMsg").textContent="Updating hcukOS: flashed. Rebooting…";
    waitForFirmware(expected,before);
   }catch(e){
    if(sent&&e instanceof TypeError){
@@ -1445,7 +1457,7 @@ async function loadSwarm(){
  $("#tab-swarm").innerHTML = '<h2>Swarm</h2>'+
   '<div class="card c-orange"><div class="row" style="justify-content:space-between;margin:0;flex-wrap:wrap">'+
    '<div class="row" style="margin:0"><button class="btn primary" id="swScan">Scan LAN</button><button class="btn" id="swRefresh">Refresh</button>'+
-    '<input type="text" id="swAddIp" placeholder="Add miner IP (e.g. 192.168.50.94)" style="width:220px"><button class="btn" id="swAddBtn">Add</button></div>'+
+    '<input type="text" id="swAddIp" placeholder="Add miner IP (e.g. 192.168.1.50)" style="width:220px"><button class="btn" id="swAddBtn">Add</button></div>'+
    '<div class="seg" id="swViewSeg"><button data-v="cards"'+(SWARM_VIEW==="cards"?' class="on"':'')+'>Cards</button><button data-v="list"'+(SWARM_VIEW==="list"?' class="on"':'')+'>List</button></div>'+
   '</div><div id="swMsg" class="small muted" style="margin-top:6px">Finds hcukOS, AxeOS, Avalon Nano 3S, NerdQX, Bitaxe, BitForge, CYD &amp; Procyon miners on your LAN.</div></div>'+
   '<div class="grid g4" id="swKpi"></div><div id="swBody"></div>';

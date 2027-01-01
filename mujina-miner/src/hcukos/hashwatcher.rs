@@ -129,8 +129,17 @@ pub fn system_info() -> Value {
         "pools": pools,
     });
     if let Some(o) = info.as_object_mut() {
-        o.insert("networkDifficulty".into(), json!(s.net_difficulty));
-        o.insert("blockHeight".into(), json!(s.block_height));
+        // beta.10: the active pool's own coin difficulty / height (was always Bitcoin's)
+        match runtime::active_view(&tel, &s.engine) {
+            Some(v) => {
+                o.insert("networkDifficulty".into(), json!(v.network_difficulty));
+                o.insert("blockHeight".into(), json!(v.block_height));
+            }
+            None => {
+                o.insert("networkDifficulty".into(), json!(s.net_difficulty));
+                o.insert("blockHeight".into(), json!(s.block_height));
+            }
+        }
         o.insert("blockFound".into(), json!(0));
         o.insert("showNewBlock".into(), json!(false));
         o.insert("frequency".into(), json!(kv(&live, "pll0").parse::<f64>().unwrap_or(0.0)));

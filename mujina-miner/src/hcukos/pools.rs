@@ -534,7 +534,9 @@ impl Engine {
                 } else {
                     None
                 };
-                let coin = coin::resolve(s.manual_coin(), &ep.url, &ep.user);
+                // beta.10: live coin of the endpoint this slot uses now (address format first)
+                let coin = crate::hcukos::runtime::slot_view(i, s.manual_coin(), &ep.url, &ep.user);
+                let coin = coin::from_ticker(&coin.coin).unwrap_or(coin::COIN_BTC);
                 SlotStatus {
                     slot: i,
                     state: if s.active() { rt.state.name() } else { "idle" },

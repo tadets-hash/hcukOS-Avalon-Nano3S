@@ -162,11 +162,14 @@ pub fn active_pool(t: &MinerTelemetry, engine: &Engine) -> (String, String, Stri
         Some((i, backup)) => {
             let slot = &engine.cfg.slots[i];
             let ep = if backup { &slot.backup.ep } else { &slot.primary };
-            let coin = super::coin::ticker(super::coin::resolve(slot.manual_coin(), &ep.url, &ep.user));
+            let coin = slot_view(i, slot.manual_coin(), &ep.url, &ep.user).coin;
             let label = format!("P{}{}{}", i + 1, if backup { " BACKUP" } else { "" }, if slot.name.is_empty() { String::new() } else { format!(" {}", slot.name) });
             (label, url, coin.to_string())
         }
-        None => (src.name.clone(), url, "BTC".into()),
+        None => {
+            let c = super::coin::ticker(super::coin::resolve_live(0, &url, "", None, unix_now()));
+            (src.name.clone(), url, c.into())
+        }
     }
 }
 
@@ -215,6 +218,137 @@ pub fn slot_net_difficulty(i: usize) -> Option<f64> {
     SLOT_NET.lock().unwrap_or_else(|e| e.into_inner())[i]
 }
 
+/// beta.10: what each pool slot's latest job says about its own chain.
+#[derive(Clone, Debug, Default)]
+pub struct SlotChain {
+    /// normalised url of the connection the job came from
+    pub url: String,
+    pub difficulty: Option<f64>,
+    pub template: Option<super::coin::TemplateInfo>,
+}
+
+static SLOT_CHAIN: std::sync::Mutex<[Option<SlotChain>; 8]> = std::sync::Mutex::new([None, None, None, None, None, None, None, None]);
+
+fn norm_conn(u: &str) -> String {
+    let u = u.trim().to_ascii_lowercase();
+    let u = u.strip_prefix("stratum+tcp://").or_else(|| u.strip_prefix("stratum+ssl://")).unwrap_or(&u);
+    u.trim_end_matches('/').to_string()
+}
+
+/// beta.10: remember a slot's job (network difficulty from nbits, block height and
+/// coinbase text from the coinbase). Called when a job arrives, so the readings are
+/// right before the first share is found.
+pub fn note_slot_job(url: &str, bits: bitcoin::CompactTarget, template: Option<super::coin::TemplateInfo>) {
+    let idx = {
+        let s = lock();
+        s.engine.describe_url(url).map(|(i, _)| i)
+    };
+    let Some(i) = idx else { return };
+    if i >= 8 {
+        return;
+    }
+    let d = difficulty_from_bits(bits);
+    let mut g = SLOT_CHAIN.lock().unwrap_or_else(|e| e.into_inner());
+    let e = g[i].get_or_insert_with(SlotChain::default);
+    let key = norm_conn(url);
+    if e.url != key {
+        // the slot moved to its backup (or back): forget the other connection's chain
+        *e = SlotChain { url: key, difficulty: None, template: None };
+    }
+    if d > 0.0 && d.is_finite() {
+        e.difficulty = Some(d);
+    }
+    if template.is_some() {
+        e.template = template;
+    }
+}
+
+/// Copy of the public Bitcoin explorer difficulty / height (never takes the runtime lock).
+static BTC_EXPLORER: std::sync::Mutex<(Option<f64>, Option<u64>)> = std::sync::Mutex::new((None, None));
+
+fn btc_explorer() -> (Option<f64>, Option<u64>) {
+    *BTC_EXPLORER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn sync_btc_explorer() {
+    let v = {
+        let s = lock();
+        (s.net_difficulty, s.block_height)
+    };
+    *BTC_EXPLORER.lock().unwrap_or_else(|e| e.into_inner()) = v;
+}
+
+/// Chain info of slot i, only if it came from the connection url.
+pub fn slot_chain(i: usize, url: &str) -> Option<SlotChain> {
+    if i >= 8 {
+        return None;
+    }
+    let g = SLOT_CHAIN.lock().unwrap_or_else(|e| e.into_inner());
+    g[i].as_ref().filter(|c| c.url == norm_conn(url)).cloned()
+}
+
+/// beta.10: everything the dashboard shows about the chain of one pool slot.
+#[derive(Clone, Debug)]
+pub struct SlotView {
+    pub coin: String,
+    pub colour: &'static str,
+    pub network_difficulty: Option<f64>,
+    pub block_height: Option<u64>,
+    pub network_hashrate: Option<f64>,
+    pub coinbase_tag: Option<String>,
+}
+
+/// Resolve slot i's live coin and its own chain readings.
+/// manual, url, user: the slot's setting and the endpoint it uses now.
+pub fn slot_view(i: usize, manual: u8, url: &str, user: &str) -> SlotView {
+    let chain = slot_chain(i, url);
+    let tpl = chain.as_ref().and_then(|c| c.template.clone());
+    let id = super::coin::resolve_live(manual, url, user, tpl.as_ref(), unix_now());
+    let coin = super::coin::ticker(id).to_string();
+    let mut nd = chain.as_ref().and_then(|c| c.difficulty);
+    let mut height = tpl.as_ref().map(|t| t.height as u64).filter(|h| *h > 0);
+    if id == super::coin::COIN_BTC {
+        // public Bitcoin explorers, only ever used for a Bitcoin slot.
+        // Read from a separate copy: callers may already hold the runtime lock.
+        let (bd, bh) = btc_explorer();
+        if nd.is_none() {
+            nd = bd;
+        }
+        if height.is_none() {
+            height = bh;
+        }
+    }
+    SlotView {
+        colour: super::coin::colour(&coin),
+        network_hashrate: nd.map(|d| super::coin::network_hashrate(id, d)),
+        network_difficulty: nd,
+        block_height: height,
+        coinbase_tag: tpl.map(|t| t.tag).filter(|t| !t.is_empty()),
+        coin,
+    }
+}
+
+/// The slot (and endpoint) the miner is hashing for now, as (index, manual coin, url, user).
+pub fn active_slot(t: &MinerTelemetry, engine: &Engine) -> Option<(usize, u8, String, String)> {
+    let mining = t
+        .sources
+        .iter()
+        .filter(|s| s.connected && s.weight > 0)
+        .max_by_key(|s| s.weight)
+        .or_else(|| t.sources.iter().find(|s| s.connected));
+    let src = mining?;
+    let url = src.url.clone().unwrap_or_default();
+    let (i, backup) = engine.describe_url(&url)?;
+    let slot = &engine.cfg.slots[i];
+    let ep = if backup { &slot.backup.ep } else { &slot.primary };
+    Some((i, slot.manual_coin(), ep.url.clone(), ep.user.clone()))
+}
+
+/// Chain view of the active pool; None when nothing is connected.
+pub fn active_view(t: &MinerTelemetry, engine: &Engine) -> Option<SlotView> {
+    active_slot(t, engine).map(|(i, m, url, user)| slot_view(i, m, &url, &user))
+}
+
 /// Same formula as Bitcoin's difficulty from compact nbits.
 pub fn difficulty_from_bits(bits: bitcoin::CompactTarget) -> f64 {
     let n = bits.to_consensus();
@@ -240,9 +374,9 @@ pub fn active_coin_for_url(url: &str) -> String {
         Some((i, backup)) => {
             let slot = &s.engine.cfg.slots[i];
             let ep = if backup { &slot.backup.ep } else { &slot.primary };
-            super::coin::ticker(super::coin::resolve(slot.manual_coin(), &ep.url, &ep.user)).to_string()
+            slot_view(i, slot.manual_coin(), &ep.url, &ep.user).coin
         }
-        None => super::coin::ticker(super::coin::resolve(0, url, "")).to_string(),
+        None => super::coin::ticker(super::coin::resolve_live(0, url, "", None, unix_now())).to_string(),
     }
 }
 
@@ -326,7 +460,8 @@ pub fn write_status_file() {
         put("alert", bs["alert"].as_str().unwrap_or("").into());
         put("blocks_found", best.len().to_string());
         put("blocks_pending", best.iter().filter(|b| b.status == "pending").count().to_string());
-        let nd = s.net_difficulty;
+        // beta.10: odds use the active pool's own coin difficulty, not Bitcoin's
+        let nd = active_view(&t, &s.engine).and_then(|v| v.network_difficulty);
         put("odds_day", match nd {
             Some(d) if d > 0.0 => format!("{:.0}", super::stats::one_in_per_day(ths * 1e12, d)),
             _ => String::new(),
@@ -466,7 +601,7 @@ pub fn spawn(
             let interval = if have_diff { Duration::from_secs(600) } else { Duration::from_secs(15) };
             if last_net.map(|t| t.elapsed() > interval).unwrap_or(true) {
                 last_net = Some(Instant::now());
-                fetch_network().await;
+                fetch_network().await; sync_btc_explorer();
             }
             step();
             write_status_file();
@@ -477,7 +612,7 @@ pub fn spawn(
 async fn fetch_network() {
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
-        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.9")
+        .user_agent("hcukOS-Avalon-Nano3S/0.1.0-beta.10")
         .build()
     {
         Ok(c) => c,
